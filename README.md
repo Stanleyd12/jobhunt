@@ -19,10 +19,13 @@ cp .env.example .env   # then add your Claude API key (or run `ant auth login` a
 npm run dev            # open http://localhost:3000
 ```
 
-Then:
-1. **Profile:** upload your resume, check what it read, and fill in what you're looking for.
-2. **Sources:** add one or more LinkedIn searches (for example "audio software engineer" in "Miami, Florida") and press Run. You can also paste a LinkedIn alert email or a single job link.
-3. **Jobs:** review the jobs that fit and press **Quick apply**. Check the preview, fix anything, press **Send**, then move to the next one.
+Then go to **Profile**, upload your resume, and optionally say what you want in your own words ("tech roles in music, not finance, $120K+, hybrid, Tampa or New York"). That's all the setup. The app:
+- builds your profile and plans its own LinkedIn searches from it,
+- searches, skips obvious mismatches, finds each job on the company's own site and scores it,
+- shows progress on **Jobs**, where matches appear as they're scored (a full run takes 10 to 15 minutes because LinkedIn is read slowly),
+- runs again by itself once a day while the app is open.
+
+On **Jobs**, press **Quick apply**, check the preview, press **Send**, and move to the next one. **Sources** is optional: add your own searches, LinkedIn alert emails or single links there.
 
 Your data stays in `data/jobhunt.db` on your machine.
 

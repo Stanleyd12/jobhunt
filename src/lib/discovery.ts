@@ -1,0 +1,176 @@
+import "server-only";
+import { getDb, parseJson } from "./db";
+import { getProfile } from "./profile";
+import { planSearches, screenCards } from "./plan";
+import { ingestLinkedInIds } from "./pipeline";
+import { listSources, markSourceRun } from "./store";
+import { runSearch } from "./sources/linkedin";
+
+/** Most postings opened in one run. Keeps a run to roughly 10-15 minutes at LinkedIn's polite pace. */
+const MAX_POSTINGS_PER_RUN = Number(process.env.JOBHUNT_MAX_PER_RUN ?? 40);
+const DAILY_HOURS = 20;
+
+export interface RunProgress {
+  step: string;
+  searchesDone: number;
+  searchesTotal: number;
+  listingsSeen: number;
+  opened: number;
+  onCompanySites: number;
+  scored: number;
+  errors: string[];
+}
+
+export interface RunRow {
+  id: number;
+  status: "running" | "done" | "failed";
+  trigger: string;
+  progress: RunProgress;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+// Kept on globalThis so a dev-server reload doesn't start a second run alongside the first.
+const g = globalThis as unknown as { __jobhuntRun?: Promise<void> | null };
+
+export function latestRun(): RunRow | null {
+  const r = getDb().prepare("SELECT * FROM runs ORDER BY id DESC LIMIT 1").get() as Record<string, unknown> | undefined;
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    status: r.status as RunRow["status"],
+    trigger: String(r.trigger),
+    progress: parseJson<RunProgress>(r.progress, emptyProgress()),
+    startedAt: String(r.started_at),
+    finishedAt: (r.finished_at as string) ?? null,
+  };
+}
+
+const emptyProgress = (): RunProgress => ({
+  step: "Starting",
+  searchesDone: 0,
+  searchesTotal: 0,
+  listingsSeen: 0,
+  opened: 0,
+  onCompanySites: 0,
+  scored: 0,
+  errors: [],
+});
+
+/** Replace the app's own searches with a fresh plan from the profile. Searches the user added stay. */
+export async function regenerateAutoSearches(): Promise<number> {
+  const profile = getProfile();
+  if (!profile) return 0;
+  const searches = await planSearches(profile.data);
+  const db = getDb();
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM sources WHERE auto = 1").run();
+    const ins = db.prepare("INSERT INTO sources (kind, label, config, auto) VALUES ('linkedin_search', ?, ?, 1)");
+    for (const s of searches) {
+      ins.run(`${s.keywords} · ${s.location || "anywhere"}${s.workplace ? ` · ${s.workplace}` : ""}`, JSON.stringify(s));
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  return searches.length;
+}
+
+export function isRunning(): boolean {
+  return !!g.__jobhuntRun;
+}
+
+/**
+ * Start a discovery run in the background and return right away. The page polls latestRun() for progress.
+ * Only one run at a time.
+ */
+export function startDiscovery(trigger: "resume" | "daily" | "manual", opts: { replan?: boolean } = {}): boolean {
+  if (g.__jobhuntRun) return false;
+  const db = getDb();
+  // A run left "running" by a server restart is stale.
+  db.prepare("UPDATE runs SET status = 'failed', finished_at = datetime('now') WHERE status = 'running'").run();
+  const runId = Number(db.prepare("INSERT INTO runs (trigger, progress) VALUES (?, ?)").run(trigger, JSON.stringify(emptyProgress())).lastInsertRowid);
+  g.__jobhuntRun = discover(runId, opts.replan ?? false).finally(() => {
+    g.__jobhuntRun = null;
+  });
+  return true;
+}
+
+/** Kick off the daily run if the last one finished long enough ago. Safe to call on every page load. */
+export function maybeStartDailyRun() {
+  if (g.__jobhuntRun || !getProfile()) return;
+  const last = latestRun();
+  if (!last) {
+    // Profile exists but nothing has ever run (e.g. set up before automatic discovery): start now.
+    startDiscovery("daily");
+    return;
+  }
+  const hours = (Date.now() - Date.parse(last.startedAt.replace(" ", "T") + "Z")) / 3_600_000;
+  if (hours >= DAILY_HOURS) startDiscovery("daily");
+}
+
+async function discover(runId: number, replan: boolean) {
+  const db = getDb();
+  const p = emptyProgress();
+  const save = (status: RunRow["status"] = "running") =>
+    db
+      .prepare(`UPDATE runs SET progress = ?, status = ?, finished_at = CASE WHEN ? != 'running' THEN datetime('now') END WHERE id = ?`)
+      .run(JSON.stringify(p), status, status, runId);
+
+  try {
+    const profile = getProfile();
+    if (!profile) throw new Error("No profile");
+
+    let searches = listSources().filter((s) => s.kind === "linkedin_search" && s.enabled);
+    if (replan || !searches.some((s) => s.auto)) {
+      p.step = "Planning searches from your profile";
+      save();
+      await regenerateAutoSearches();
+      searches = listSources().filter((s) => s.kind === "linkedin_search" && s.enabled);
+    }
+    p.searchesTotal = searches.length;
+
+    // 1. Collect search results from every search (a few pages each).
+    const cards = new Map<string, Awaited<ReturnType<typeof runSearch>>[number]>();
+    for (const s of searches) {
+      p.step = `Searching LinkedIn: ${s.label}`;
+      save();
+      try {
+        for (const c of await runSearch({ ...s.config, maxPages: Math.min(s.config.maxPages ?? 2, 2) })) cards.set(c.jobId, c);
+        markSourceRun(s.id);
+      } catch (e) {
+        p.errors.push(`${s.label}: ${(e as Error).message}`);
+      }
+      p.searchesDone++;
+      p.listingsSeen = cards.size;
+      save();
+    }
+
+    // 2. Skip listings we've seen before, then a quick screen on title/company/location.
+    const seen = db.prepare("SELECT 1 FROM listings WHERE source = 'linkedin' AND source_id = ?");
+    const fresh = [...cards.values()].filter((c) => !seen.get(c.jobId));
+    p.step = `Screening ${fresh.length} new listings`;
+    save();
+    const worth = fresh.length ? await screenCards(profile.data, fresh) : [];
+
+    // 3. Open each, find it on the company's site, score it.
+    const toOpen = worth.slice(0, MAX_POSTINGS_PER_RUN);
+    for (const c of toOpen) {
+      p.step = `Checking ${c.title} at ${c.company} (${p.opened + 1} of ${toOpen.length})`;
+      save();
+      const r = await ingestLinkedInIds([c.jobId]);
+      p.opened++;
+      p.onCompanySites += r.resolved;
+      p.scored += r.scored;
+      p.errors.push(...r.errors);
+    }
+    p.step = "Done";
+    save("done");
+  } catch (e) {
+    p.step = "Stopped";
+    p.errors.push((e as Error).message);
+    save("failed");
+  }
+}

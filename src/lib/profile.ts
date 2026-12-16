@@ -50,9 +50,15 @@ const PARSE_SYSTEM = `You turn a resume into a structured job-seeker profile.
 Copy facts exactly as written. Do not invent employers, dates, degrees or skills.
 Use an empty string or empty list when the resume doesn't say.
 For targets, infer sensible starting values from the most recent roles (the user will edit them):
-roles = 3-6 titles they'd realistically apply for next; locations = their current city plus "Remote".`;
+roles = 3-6 titles they'd realistically apply for next; locations = their current city plus "Remote".
+When the applicant says what they want, follow it closely: put industries and interests they mention in
+industries_preferred / interests, industries they want to leave in industries_avoid, places they exclude in
+deal_breakers, and pick roles that use their real skills in the industries they want.`;
 
-export async function parseResume(file: { name: string; type: string; bytes: Buffer }): Promise<Profile> {
+export async function parseResume(
+  file: { name: string; type: string; bytes: Buffer },
+  preferences?: string,
+): Promise<Profile> {
   let content: Anthropic.Beta.BetaContentBlockParam[];
   const lower = file.name.toLowerCase();
   if (file.type === "application/pdf" || lower.endsWith(".pdf")) {
@@ -69,7 +75,13 @@ export async function parseResume(file: { name: string; type: string; bytes: Buf
   } else {
     content = [{ type: "text", text: `Resume:\n\n${file.bytes.toString("utf8")}\n\nExtract the profile.` }];
   }
-  return structured(ProfileSchema, { system: PARSE_SYSTEM, content, effort: "low" });
+  if (preferences?.trim()) {
+    content.push({
+      type: "text",
+      text: `The applicant also said, in their own words, what they want next. Use this for targets; it overrides anything inferred from the resume:\n<what_they_want>\n${preferences.trim()}\n</what_they_want>`,
+    });
+  }
+  return structured(ProfileSchema, { system: PARSE_SYSTEM, content, effort: preferences?.trim() ? "medium" : "low" });
 }
 
 /** v1 runs one profile per local install. The schema keeps profile_id everywhere for multi-user later. */

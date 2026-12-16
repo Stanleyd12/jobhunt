@@ -3,6 +3,7 @@ import { getProfile } from "@/lib/profile";
 import { listApplications, sentToday, STATUSES } from "@/lib/store";
 import { setStatus } from "./actions";
 import { DAILY_CAP } from "@/lib/apply";
+import { maybeStartDailyRun } from "@/lib/discovery";
 import { ScoreBadge, StatusPill } from "@/components/ScoreBadge";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +16,8 @@ export default function TrackerPage() {
       <div className="card mx-auto max-w-xl text-center">
         <h1 className="text-2xl font-semibold">Welcome</h1>
         <p className="mt-2 text-stone-600">
-          Start by uploading your resume. It becomes your profile, and every job gets scored against it.
+          Upload your resume and say what you&apos;re after. The app does the searching, finds each job on the company&apos;s own
+          site, and ranks them by how well they fit you.
         </p>
         <Link href="/profile" className="btn mt-5">
           Upload resume
@@ -24,6 +26,7 @@ export default function TrackerPage() {
     );
   }
 
+  maybeStartDailyRun();
   const apps = listApplications(profile.id);
   const counts = Object.fromEntries(STATUSES.map((s) => [s, apps.filter((a) => a.status === s).length]));
   const today = sentToday(profile.id);

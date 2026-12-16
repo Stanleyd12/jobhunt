@@ -9,6 +9,7 @@ export interface SourceRow {
   label: string;
   config: LinkedInSearch;
   enabled: boolean;
+  auto: boolean;
   lastRunAt: string | null;
 }
 
@@ -20,6 +21,7 @@ export function listSources(): SourceRow[] {
     label: String(r.label),
     config: parseJson<LinkedInSearch>(r.config, { keywords: "", location: "" }),
     enabled: Boolean(r.enabled),
+    auto: Boolean(r.auto),
     lastRunAt: (r.last_run_at as string) ?? null,
   }));
 }

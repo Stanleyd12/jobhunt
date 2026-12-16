@@ -117,6 +117,20 @@ const MIGRATIONS: string[] = [
     at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `,
+  `
+  -- Searches the app made itself from the profile; replaced whenever the profile changes.
+  ALTER TABLE sources ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+
+  -- One row per discovery run, so the Jobs page can show progress while it runs in the background.
+  CREATE TABLE runs (
+    id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'running', -- running | done | failed
+    trigger TEXT NOT NULL,                  -- resume | daily | manual
+    progress TEXT,                          -- JSON
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT
+  );
+  `,
 ];
 
 function migrate(d: DatabaseSync) {

@@ -39,11 +39,28 @@ export default function ProfilePage() {
       <section className="card">
         <h2 className="text-lg font-semibold">Resume</h2>
         <p className="mt-1 text-sm text-stone-600">
-          {profile?.resumeFilename ? `Current: ${profile.resumeFilename}. ` : ""}PDF or Word. Uploading again updates your
-          experience and skills but keeps the preferences below.
+          {profile?.resumeFilename ? `Current: ${profile.resumeFilename}. ` : ""}Upload your resume and say what you want. The app builds
+          your profile, picks the searches, and starts finding jobs by itself.
         </p>
-        <ActionForm action={uploadResume} submitLabel="Read resume" pendingLabel="Reading resume…" className="mt-3">
-          <input type="file" name="resume" accept=".pdf,.docx,.txt" className="text-sm" />
+        <ActionForm
+          action={uploadResume}
+          submitLabel={profile ? "Update and find jobs" : "Find jobs for me"}
+          pendingLabel="Reading your resume…"
+          className="mt-3 space-y-3"
+        >
+          <input type="file" name="resume" accept=".pdf,.docx,.txt" className="text-sm" required />
+          <div>
+            <label className="label" htmlFor="preferences">
+              What are you looking for? (optional)
+            </label>
+            <textarea
+              id="preferences"
+              name="preferences"
+              rows={4}
+              className="input"
+              placeholder="In your own words: the kind of work, industries you want or want to leave, salary, remote or hybrid, cities. For example: tech roles in music or entertainment, not finance, $120K+, hybrid or remote, Tampa, Miami or New York."
+            />
+          </div>
         </ActionForm>
       </section>
 

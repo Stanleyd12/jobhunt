@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { getProfile } from "@/lib/profile";
 import { listFeed, unresolvedCount } from "@/lib/store";
-import { dismiss, markApplied, rescore } from "../actions";
+import { dismiss, findJobsNow, markApplied, rescore } from "../actions";
+import { latestRun, maybeStartDailyRun } from "@/lib/discovery";
+import { AutoRefresh } from "@/components/RunStatus";
 import { quickApply } from "../apply/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { ScoreBadge, StatusPill } from "@/components/ScoreBadge";
@@ -30,6 +32,9 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
       </p>
     );
   }
+  maybeStartDailyRun();
+  const run = latestRun();
+  const running = run?.status === "running";
   const sp = await searchParams;
   const min = Number(sp.min ?? 60);
   const jobs = listFeed(profile.id, min);
@@ -60,11 +65,37 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
         </div>
       )}
 
-      <ActionForm action={rescore} submitLabel="Score new jobs" pendingLabel="Scoring…" submitClassName="btn-ghost" />
+      <AutoRefresh active={running} />
+      {running && run ? (
+        <div className="card flex items-start gap-3 border-sky-200 bg-sky-50">
+          <span className="mt-1.5 h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-sky-500" />
+          <div className="text-sm">
+            <div className="font-medium">Finding jobs for you</div>
+            <div className="text-stone-700">{run.progress.step}</div>
+            <div className="mt-1 text-xs text-stone-500">
+              {run.progress.searchesDone}/{run.progress.searchesTotal} searches · {run.progress.listingsSeen} listings seen ·{" "}
+              {run.progress.onCompanySites} found on company sites · {run.progress.scored} scored. Jobs show up below as they&apos;re
+              scored; LinkedIn is read slowly on purpose, so a full run takes 10 to 15 minutes.
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-start gap-3">
+          <ActionForm action={findJobsNow} submitLabel="Find new jobs now" pendingLabel="Starting…" className="-mt-3" />
+          <ActionForm action={rescore} submitLabel="Rescore" pendingLabel="Scoring…" submitClassName="btn-ghost" className="-mt-3" />
+          {run && (
+            <p className="text-xs text-stone-500">
+              Last search {run.finishedAt ?? run.startedAt} UTC: {run.progress.opened} checked, {run.progress.onCompanySites} on company sites.
+              {run.progress.errors.length > 0 && ` ${run.progress.errors.length} problem(s), e.g. ${run.progress.errors[0]}`} It runs again by
+              itself once a day while the app is open.
+            </p>
+          )}
+        </div>
+      )}
 
-      {jobs.length === 0 && (
+      {jobs.length === 0 && !running && (
         <div className="card text-center text-stone-600">
-          Nothing here yet. Add a LinkedIn search on <Link href="/sources" className="underline">Sources</Link> and run it.
+          No matching jobs yet. Press <strong>Find new jobs now</strong>, or lower the filter to see weaker matches.
         </div>
       )}
 

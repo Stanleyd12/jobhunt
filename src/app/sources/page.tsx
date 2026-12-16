@@ -12,8 +12,9 @@ export default function SourcesPage() {
       <div>
         <h1 className="text-2xl font-semibold">Where jobs come from</h1>
         <p className="mt-1 max-w-2xl text-sm text-stone-600">
-          LinkedIn is read the way a logged-out visitor sees it, slowly, and never with your account. Each listing is then
-          looked up on the company&apos;s own careers site, which is where you apply.
+          You don&apos;t need to set anything up here: the app makes its own LinkedIn searches from your profile and runs them
+          daily. Add your own searches, alert emails or single links if you want more. LinkedIn is read the way a logged-out
+          visitor sees it, slowly, and never with your account.
         </p>
       </div>
 
@@ -26,7 +27,10 @@ export default function SourcesPage() {
             {searches.map((s) => (
               <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
                 <div>
-                  <div className="font-medium">{s.label}</div>
+                  <div className="font-medium">
+                    {s.label}
+                    {s.auto && <span className="ml-2 rounded bg-stone-100 px-1.5 py-0.5 text-xs font-normal text-stone-500">from your profile</span>}
+                  </div>
                   <div className="text-xs text-stone-500">Last run: {s.lastRunAt ?? "never"} · past 24 hours</div>
                 </div>
                 <div className="flex items-start gap-2">

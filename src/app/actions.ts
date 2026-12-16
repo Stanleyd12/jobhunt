@@ -7,6 +7,7 @@ import { addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun
 import { ingestCompanyUrl, ingestLinkedInIds, rescoreAll, runLinkedInSearch, type RunReport } from "@/lib/pipeline";
 import { linkedInJobIdFromUrl, parseAlertEmail } from "@/lib/sources/linkedin";
 import { hasApiKey } from "@/lib/claude";
+import { startDiscovery } from "@/lib/discovery";
 
 // This app runs locally for one person, so there is no auth layer in v1.
 // Before hosting it for others, every action here must check the signed-in user.
@@ -36,19 +37,22 @@ export async function uploadResume(_: ActionState, form: FormData): Promise<Acti
   const file = form.get("resume");
   if (!(file instanceof File) || file.size === 0) return { ok: false, message: "Choose a resume file." };
   if (file.size > 10 * 1024 * 1024) return { ok: false, message: "That file is over 10 MB." };
+  const preferences = String(form.get("preferences") ?? "");
   const bytes = Buffer.from(await file.arrayBuffer());
   const resume = { name: file.name, type: file.type, bytes };
   try {
-    const parsed = await parseResume(resume);
+    const parsed = await parseResume(resume, preferences);
     const existing = getProfile();
-    // Re-uploading keeps the preferences the user already edited.
-    const data: Profile = existing ? { ...parsed, targets: existing.data.targets } : parsed;
+    // Re-uploading without new preferences keeps the ones the user already has.
+    const data: Profile = existing && !preferences.trim() ? { ...parsed, targets: existing.data.targets } : parsed;
     saveProfile(data, resume);
   } catch (e) {
     return { ok: false, message: `Couldn't read the resume: ${(e as Error).message}` };
   }
+  // From here it runs on its own: plan searches from the profile, search, screen, score.
+  startDiscovery("resume", { replan: true });
   revalidatePath("/", "layout");
-  return { ok: true, message: "Resume read. Check the profile below and fix anything that's off." };
+  redirect("/jobs");
 }
 
 export async function updateProfile(_: ActionState, form: FormData): Promise<ActionState> {
@@ -81,8 +85,13 @@ export async function updateProfile(_: ActionState, form: FormData): Promise<Act
     },
   };
   saveProfile(next);
+  const targetsChanged = JSON.stringify(next.targets) !== JSON.stringify(p.targets);
+  if (targetsChanged) startDiscovery("manual", { replan: true });
   revalidatePath("/", "layout");
-  return { ok: true, message: "Saved. Use “Rescore all jobs” on the Jobs page if you changed your targets." };
+  return {
+    ok: true,
+    message: targetsChanged ? "Saved. New searches are running from your updated targets; see the Jobs page." : "Saved.",
+  };
 }
 
 export async function addSearch(_: ActionState, form: FormData): Promise<ActionState> {
@@ -101,6 +110,13 @@ export async function addSearch(_: ActionState, form: FormData): Promise<ActionS
 export async function removeSource(form: FormData) {
   deleteSource(Number(form.get("id")));
   revalidatePath("/sources");
+}
+
+export async function findJobsNow(_: ActionState, form: FormData): Promise<ActionState> {
+  if (!getProfile()) return { ok: false, message: "Upload your resume first." };
+  const started = startDiscovery("manual", { replan: form.get("replan") === "1" });
+  revalidatePath("/", "layout");
+  return started ? { ok: true, message: "Looking for new jobs. This page updates as they come in." } : { ok: false, message: "A search is already running." };
 }
 
 export async function runSources(_: ActionState, form: FormData): Promise<ActionState> {
