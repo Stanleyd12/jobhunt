@@ -180,6 +180,29 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (profile_id, job_id)
   );
   `,
+  `
+  -- Where each match came from, and which version of the person's preferences it was scored against.
+  ALTER TABLE matches ADD COLUMN found_via TEXT;
+  ALTER TABLE matches ADD COLUMN run_id INTEGER;
+  ALTER TABLE matches ADD COLUMN prefs INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE profiles ADD COLUMN prefs INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE applications ADD COLUMN notes TEXT;
+
+  -- Emails about an application (interview invites, rejections...), so the app can show them on the job.
+  CREATE TABLE application_emails (
+    id INTEGER PRIMARY KEY,
+    application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    from_name TEXT NOT NULL DEFAULT '',
+    from_addr TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    received_at TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,            -- received | viewed | interview | offer | rejected
+    seen INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (application_id, message_id)
+  );
+  `,
 ];
 
 function migrate(d: DatabaseSync) {

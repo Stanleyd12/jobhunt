@@ -88,6 +88,19 @@ vi.mock("@/lib/ats/boards", async (orig) => {
   };
 });
 
+// Remote job sites return one job that isn't on any company board we can read.
+vi.mock("@/lib/sources/jobsites", async (orig) => {
+  const real = await orig<typeof import("@/lib/sources/jobsites")>();
+  return {
+    ...real,
+    searchJobSites: vi.fn(async () => [
+      { site: "remotive", id: "r1", title: "Music API Engineer", company: "Beatworks", location: "Remote (USA)", remote: true,
+        salary: "$130K - $150K", description: "Python APIs for music", url: "https://remotive.com/remote-jobs/r1", applyUrl: null,
+        postedAt: new Date().toISOString() },
+    ]),
+  };
+});
+
 describe("discovery from a resume alone", () => {
   beforeAll(async () => {
     const { saveProfile } = await import("@/lib/profile");
@@ -110,7 +123,8 @@ describe("discovery from a resume alone", () => {
     expect(run.status).toBe("done");
     expect(run.progress).toMatchObject({
       companiesTotal: 2, companiesDone: 2, fromBoards: 1,
-      searchesTotal: 2, searchesDone: 2, listingsSeen: 6, opened: 3, onCompanySites: 2, viaLinkedIn: 1, easyApplyOnly: 1, scored: 3, throttled: false,
+      fromSites: 1,
+      searchesTotal: 2, searchesDone: 2, listingsSeen: 7, opened: 3, onCompanySites: 2, viaLinkedIn: 1, easyApplyOnly: 1, scored: 4, throttled: false,
     });
 
     const { listSources, listFeed } = await import("@/lib/store");
@@ -121,9 +135,13 @@ describe("discovery from a resume alone", () => {
     expect(listSources().filter((s) => s.kind === "company").map((s) => s.label)).toEqual(["Splice", "Nowhere Studio"]);
     const feed = listFeed(1, 0);
     expect(feed.map((j) => [j.company, j.ats])).toEqual(
-      expect.arrayContaining([["SoundCo", "lever"], ["MusicBiz", "linkedin"], ["Splice", "greenhouse"]]),
+      expect.arrayContaining([["SoundCo", "lever"], ["MusicBiz", "linkedin"], ["Splice", "greenhouse"], ["Beatworks", "external"]]),
     );
-    expect(feed).toHaveLength(3);
+    expect(feed).toHaveLength(4);
+    // Each job says where it was found, and all came from the newest search.
+    expect(feed.find((j) => j.company === "Beatworks")).toMatchObject({ foundVia: "Remotive", isNew: true, outdated: false });
+    expect(feed.find((j) => j.company === "Splice")?.foundVia).toBe("Splice's job board");
+    expect(feed.find((j) => j.company === "MusicBiz")?.foundVia).toMatch(/^LinkedIn search: Python Engineer music/);
     expect(feed.find((j) => j.company === "SoundCo")).toMatchObject({ score: 82, applyUrl: "https://jobs.lever.co/soundco/abc" });
   });
 
@@ -147,6 +165,23 @@ describe("discovery from a resume alone", () => {
     await vi.waitFor(() => expect(isRunning()).toBe(false), { timeout: 5000 });
     expect(latestRun()!.progress.opened).toBe(0);
     expect(latestRun()!.progress.fromBoards).toBe(0);
+  });
+
+  it("rechecks earlier jobs after the person changes what they want", async () => {
+    const { getProfile, saveProfile } = await import("@/lib/profile");
+    const before = getProfile()!;
+    saveProfile({ ...before.data, targets: { ...before.data.targets, min_salary: 150000 } });
+    expect(getProfile()!.prefs).toBe(before.prefs + 1);
+    const { listFeed } = await import("@/lib/store");
+    expect(listFeed(before.id, 0).every((j) => j.outdated)).toBe(true);
+    const { startDiscovery, latestRun, isRunning } = await import("@/lib/discovery");
+    startDiscovery("manual");
+    await vi.waitFor(() => expect(isRunning()).toBe(false), { timeout: 5000 });
+    expect(latestRun()!.progress.rechecked).toBe(4);
+    const feed = listFeed(before.id, 0);
+    expect(feed.some((j) => j.outdated)).toBe(false);
+    // A recheck keeps where the job was first found.
+    expect(feed.find((j) => j.company === "Beatworks")?.foundVia).toBe("Remotive");
   });
 
   it("gives a second career track its own searches and scores, reusing jobs already found", async () => {

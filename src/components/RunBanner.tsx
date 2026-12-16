@@ -12,8 +12,9 @@ function ago(sqlTime: string): string {
 }
 
 const STAGES: { label: string; phases: RunPhase[] }[] = [
-  { label: "Inbox and plan", phases: ["email", "planning"] },
+  { label: "Inbox and plan", phases: ["email", "planning", "rechecking"] },
   { label: "Company job boards", phases: ["boards", "scoring"] },
+  { label: "Job sites", phases: ["sites"] },
   { label: "LinkedIn", phases: ["linkedin", "checking"] },
   { label: "Done", phases: ["done"] },
 ];
@@ -21,6 +22,8 @@ const STAGES: { label: string; phases: RunPhase[] }[] = [
 const PHASE_WORD: Record<RunPhase, string> = {
   email: "Reading your inbox",
   planning: "Picking companies and searches",
+  rechecking: "Rechecking jobs against what you want now",
+  sites: "Searching remote job sites",
   boards: "Checking company job boards",
   scoring: "Reading and scoring jobs",
   linkedin: "Searching LinkedIn",

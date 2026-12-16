@@ -1,5 +1,6 @@
 import "server-only";
 import { getDb, parseJson } from "../db";
+import { canQuickApply } from "../ats/types";
 import { getProfile, getResumeFile } from "../profile";
 import { setApplicationStatus } from "../store";
 import { launchBrowser, newContext } from "./browser";
@@ -63,8 +64,8 @@ export async function prepareApplication(jobId: number): Promise<Draft> {
   const profile = getProfile();
   if (!profile) throw new Error("Upload your resume first.");
   const job = getJob(jobId);
-  if (job.ats === "linkedin") {
-    throw new Error("We only have LinkedIn's link for this job, so Quick apply can't read the form yet. Open it and press Apply there.");
+  if (!canQuickApply(job.ats)) {
+    throw new Error("We only have a job site link for this one, so Quick apply can't read the form yet. Open it and press Apply there.");
   }
   const url = formUrl(job);
 

@@ -8,6 +8,16 @@ import { fetchAtsJob } from "./ats/boards";
 import type { AtsJob } from "./ats/types";
 import { fetchPosting, runSearch, type LinkedInCard, type LinkedInSearch } from "./sources/linkedin";
 import { ThrottledError } from "./http";
+import type { Lead } from "./sources/jobsites";
+
+/** What a background run is doing right now, so each new match remembers where it was found. */
+const ctx = globalThis as unknown as { __jobhuntFound?: { runId: number | null; via: string } };
+export function foundVia(via: string, runId?: number | null) {
+  ctx.__jobhuntFound = { runId: runId ?? ctx.__jobhuntFound?.runId ?? null, via };
+}
+export function clearFoundVia() {
+  ctx.__jobhuntFound = undefined;
+}
 
 export interface RunReport {
   found: number;
@@ -52,8 +62,11 @@ async function scoreIfNeeded(jobId: number, report: RunReport) {
   const profile = getProfile(pinnedProfileId());
   if (!profile) return;
   const db = getDb();
-  const done = db.prepare("SELECT 1 FROM matches WHERE job_id = ? AND profile_id = ?").get(jobId, profile.id);
-  if (done) return;
+  const done = db.prepare("SELECT prefs FROM matches WHERE job_id = ? AND profile_id = ?").get(jobId, profile.id) as
+    | { prefs: number }
+    | undefined;
+  // Scored already against what the person wants now: nothing to do.
+  if (done && done.prefs >= profile.prefs) return;
   const job = db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId) as Record<string, unknown>;
   try {
     const m = await scoreJob(profile.data, {
@@ -64,10 +77,25 @@ async function scoreIfNeeded(jobId: number, report: RunReport) {
       salary: (job.salary as string) ?? null,
       description: (job.description as string) ?? null,
     });
+    const found = ctx.__jobhuntFound;
+    // A rescore keeps where and when the job was first found, and whether it was hidden.
     db.prepare(
-      `INSERT OR REPLACE INTO matches (job_id, profile_id, score, summary, reasons, gaps, dealbreakers)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(jobId, profile.id, m.score, m.summary, JSON.stringify(m.reasons), JSON.stringify(m.gaps), JSON.stringify(m.dealbreakers));
+      `INSERT INTO matches (job_id, profile_id, score, summary, reasons, gaps, dealbreakers, prefs, found_via, run_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (job_id, profile_id) DO UPDATE SET score = excluded.score, summary = excluded.summary,
+         reasons = excluded.reasons, gaps = excluded.gaps, dealbreakers = excluded.dealbreakers, prefs = excluded.prefs`,
+    ).run(
+      jobId,
+      profile.id,
+      m.score,
+      m.summary,
+      JSON.stringify(m.reasons),
+      JSON.stringify(m.gaps),
+      JSON.stringify(m.dealbreakers),
+      profile.prefs,
+      found?.via ?? null,
+      found?.runId ?? null,
+    );
     report.scored++;
   } catch (e) {
     report.errors.push(`Scoring ${job.title} at ${job.company}: ${(e as Error).message}`);
@@ -123,9 +151,38 @@ async function ingestLinkedIn(jobId: string, report: RunReport, cache: BoardCach
   }
 
   // 2. Open the LinkedIn posting for its description and how it applies.
-  const posting = await fetchPosting(jobId);
+  let posting: Awaited<ReturnType<typeof fetchPosting>> = null;
+  let throttled: unknown = null;
+  try {
+    posting = await fetchPosting(jobId);
+  } catch (e) {
+    if (!(e instanceof ThrottledError)) throw e;
+    throttled = e;
+  }
   if (!posting || !posting.title) {
-    report.errors.push(`LinkedIn job ${jobId}: couldn't read the posting`);
+    // LinkedIn wouldn't show the posting (it often throttles). With the card from search or an alert email
+    // we still know the title, company and place, so keep it with LinkedIn's link rather than lose it.
+    if (card) {
+      const id = upsertJob({
+        ats: "linkedin",
+        board: null,
+        jobId,
+        company: card.company,
+        title: card.title,
+        location: card.location,
+        remote: card.location ? /remote/i.test(card.location) : null,
+        salary: null,
+        description: null,
+        applyUrl: card.url,
+        postedAt: card.postedAt,
+      });
+      insertListing(card, card, "linkedin_only", id);
+      report.viaLinkedIn++;
+      await scoreIfNeeded(id, report);
+    } else {
+      report.errors.push(`LinkedIn job ${jobId}: couldn't read the posting`);
+    }
+    if (throttled) throw throttled;
     return;
   }
   const res = await resolveToCompanySite(
@@ -248,6 +305,71 @@ export async function ingestCompanyUrl(url: string, fallback?: { title?: string;
   report.resolved = 1;
   await scoreIfNeeded(id, report);
   return report;
+}
+
+/**
+ * A job from another job site or an alert email. Looked up on the company's own board first (so Quick apply
+ * works); kept with the site's link when it isn't there.
+ */
+export async function ingestLead(lead: Lead, report: RunReport, cache: BoardCache = new Map()): Promise<number | null> {
+  const db = getDb();
+  const seen = db.prepare("SELECT job_id FROM listings WHERE source = ? AND source_id = ?").get(lead.site, lead.id) as
+    | { job_id: number | null }
+    | undefined;
+  if (seen) {
+    if (seen.job_id) await scoreIfNeeded(seen.job_id, report);
+    return seen.job_id;
+  }
+  report.new++;
+  const direct = lead.applyUrl && detectAts(lead.applyUrl).ats !== "other" ? lead.applyUrl : null;
+  const res = await resolveToCompanySite(
+    { title: lead.title, company: lead.company, location: lead.location, externalApplyUrl: direct, description: lead.description },
+    cache,
+  ).catch(() => ({ status: "not_found" as const }));
+  let job: AtsJob;
+  if (res.status === "resolved") {
+    job = { ...res.job, description: res.job.description ?? lead.description, salary: res.job.salary ?? lead.salary, postedAt: res.job.postedAt ?? lead.postedAt };
+    report.resolved++;
+  } else {
+    job = {
+      ats: "external",
+      board: lead.site,
+      jobId: lead.id,
+      company: lead.company,
+      title: lead.title,
+      location: lead.location,
+      remote: lead.remote,
+      salary: lead.salary,
+      description: lead.description,
+      applyUrl: lead.applyUrl ?? lead.url,
+      postedAt: lead.postedAt,
+    };
+    report.viaLinkedIn++;
+  }
+  const id = upsertJob(job);
+  db.prepare(
+    `INSERT OR IGNORE INTO listings (source, source_id, kind, url, title, company, location, posted_at, resolve_status, job_id)
+     VALUES (?, ?, 'job', ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(lead.site, lead.id, lead.url, lead.title, lead.company, lead.location, lead.postedAt, res.status === "resolved" ? "resolved" : "site_only", id);
+  await scoreIfNeeded(id, report);
+  return id;
+}
+
+/** Matches scored against older preferences, best first, so a run can recheck them. */
+export function staleMatches(profileId: number, prefs: number, limit: number): number[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT m.job_id FROM matches m JOIN jobs j ON j.id = m.job_id
+       WHERE m.profile_id = ? AND m.prefs < ? AND m.dismissed = 0 AND j.status = 'open'
+       ORDER BY m.score DESC LIMIT ?`,
+    )
+    .all(profileId, prefs, limit) as { job_id: number }[];
+  return rows.map((r) => r.job_id);
+}
+
+/** Rescore one job for the pinned track (used for rechecks after the person's preferences change). */
+export async function rescoreJob(jobId: number, report: RunReport) {
+  await scoreIfNeeded(jobId, report);
 }
 
 /** A job found directly on a company's board: store it, fill in its description if needed, score it. */

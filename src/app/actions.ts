@@ -18,6 +18,8 @@ import {
 import { resumePdf } from "@/lib/resume";
 import { deleteSavedAnswer, updateSavedAnswer } from "@/lib/apply/memory";
 import { checkInbox } from "@/lib/inbox";
+import { markEmailSeen, saveNotes } from "@/lib/applied";
+import { getDb } from "@/lib/db";
 import { emailAccount } from "@/lib/email";
 import { addCompanySource, addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
 import { ingestCompanyUrl, ingestLinkedInIds, rescoreAll, runLinkedInSearch, type RunReport } from "@/lib/pipeline";
@@ -127,7 +129,7 @@ export async function setPreferences(_: ActionState, form: FormData): Promise<Ac
   }
   startDiscovery("manual", { replan: true });
   revalidatePath("/", "layout");
-  return { ok: true, message: "Got it. New searches are running from what you said; jobs show up below as they're scored." };
+  return { ok: true, message: "Got it. I'm rechecking your current jobs against this and running new searches. Jobs update below as they're scored." };
 }
 
 export async function addSearch(_: ActionState, form: FormData): Promise<ActionState> {
@@ -323,4 +325,27 @@ export async function checkEmailNow(prev: ActionState): Promise<ActionState> {
     ok: true,
     message: `Read ${r.read} new email${r.read === 1 ? "" : "s"}: ${r.alerts} job alert${r.alerts === 1 ? "" : "s"} (${r.leadsAdded} jobs added), ${r.updates.length} application update${r.updates.length === 1 ? "" : "s"}${r.skippedSuspicious ? `, ${r.skippedSuspicious} suspicious skipped` : ""}.`,
   };
+}
+
+// ---------- applied ----------
+
+export async function saveAppNotes(form: FormData) {
+  const p = getProfile();
+  if (!p) return;
+  saveNotes(p.id, Number(form.get("jobId")), String(form.get("notes") ?? ""));
+  revalidatePath(`/applied/${Number(form.get("jobId"))}`);
+}
+
+/** "Got it" on an email update on Home. */
+export async function dismissEmailNews(form: FormData) {
+  markEmailSeen(Number(form.get("id")));
+  revalidatePath("/", "layout");
+}
+
+/** Delete a draft from Home or the Applied page, without leaving the page. */
+export async function deleteDraft(form: FormData) {
+  const p = getProfile();
+  if (!p) return;
+  getDb().prepare("DELETE FROM applications WHERE profile_id = ? AND job_id = ? AND status = 'drafted'").run(p.id, Number(form.get("jobId")));
+  revalidatePath("/", "layout");
 }

@@ -1,3 +1,4 @@
+import { canQuickApply } from "@/lib/ats/types";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getDb } from "@/lib/db";
@@ -88,7 +89,7 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
   const app = getDraft(profile.id, jobId);
   tidySendSessions();
   const session = getSession(profile.id, jobId);
-  const canQuickApply = job.ats !== "linkedin";
+  const quick = canQuickApply(job.ats);
 
   const header = (
     <div className="space-y-5">
@@ -137,7 +138,7 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
       <div className="mx-auto max-w-3xl space-y-8">
         {header}
         <div className="card flex flex-wrap items-center gap-3">
-          {canQuickApply && !app ? (
+          {quick && !app ? (
             <ActionForm action={quickApply} submitLabel="Draft my application" pendingLabel="Reading their form and drafting… (about a minute)" submitClassName="btn-accent" className="-mt-3">
               <input type="hidden" name="jobId" value={jobId} />
             </ActionForm>
@@ -164,7 +165,7 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
             See the posting
           </a>
         </div>
-        {!canQuickApply && !app && (
+        {!quick && !app && (
           <p className="text-sm text-muted">This company&apos;s form isn&apos;t one I can fill yet, so open it and press Apply there.</p>
         )}
       </div>

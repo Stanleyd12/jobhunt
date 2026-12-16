@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Fraunces, Inter } from "next/font/google";
 import { getProfile, listProfiles } from "@/lib/profile";
 import { switchTrack } from "./actions";
+import { emailNews } from "@/lib/applied";
 import "./globals.css";
 
 const fraunces = Fraunces({ subsets: ["latin"], variable: "--font-fraunces", display: "swap" });
@@ -20,11 +21,13 @@ const NAV = [
   { href: "/", label: "Home" },
   { href: "/jobs", label: "Jobs" },
   { href: "/apply", label: "Apply" },
+  { href: "/applied", label: "Applied" },
 ];
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   const tracks = listProfiles();
   const active = getProfile();
+  const news = active ? emailNews(active.id).length : 0;
   return (
     <html lang="en" className={`h-full antialiased ${fraunces.variable} ${inter.variable}`}>
       <body className="min-h-full">
@@ -38,6 +41,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 {NAV.map((n) => (
                   <Link key={n.href} href={n.href} className="rounded-full px-3 py-1.5 text-ink-2 hover:bg-paper-2 hover:text-ink">
                     {n.label}
+                    {n.href === "/applied" && news > 0 && (
+                      <span className="ml-1.5 rounded-full bg-tang px-1.5 py-0.5 text-[10px] font-semibold text-white">{news}</span>
+                    )}
                   </Link>
                 ))}
               </div>

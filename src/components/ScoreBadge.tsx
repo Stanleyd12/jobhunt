@@ -24,6 +24,7 @@ export function ScoreBadge({ score }: { score: number | null }) {
 const STATUS_TONE: Record<string, string> = {
   drafted: "bg-paper-2 text-ink-2",
   sent: "bg-ink text-paper",
+  received: "bg-paper-2 text-ink",
   viewed: "bg-teal-soft text-teal",
   interview: "bg-tang-soft text-tang-dark",
   offer: "bg-teal text-white",
@@ -35,6 +36,7 @@ const STATUS_TONE: Record<string, string> = {
 const STATUS_WORD: Record<string, string> = {
   drafted: "Draft",
   sent: "Sent",
+  received: "They got it",
   viewed: "Viewed",
   interview: "Interview",
   offer: "Offer",

@@ -34,7 +34,7 @@ export function FilterBar({ places, defaults }: { places: string[]; defaults: Re
   }
 
   const select = "pill-select";
-  const hasFilters = ["where", "place", "pay", "paid", "quick", "min"].some((k) => params.get(k)) || get("days") !== defaults.days;
+  const hasFilters = ["where", "place", "pay", "paid", "quick", "min", "new"].some((k) => params.get(k)) || get("days") !== defaults.days;
 
   return (
     <div className="space-y-3">
@@ -108,6 +108,10 @@ export function FilterBar({ places, defaults }: { places: string[]; defaults: Re
         <label className="flex cursor-pointer items-center gap-2 rounded-full border border-line px-3.5 py-2 text-sm">
           <input type="checkbox" checked={get("quick") === "1"} onChange={(e) => set("quick", e.target.checked ? "1" : "")} />
           Quick apply only
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 rounded-full border border-line px-3.5 py-2 text-sm">
+          <input type="checkbox" checked={get("new") === "1"} onChange={(e) => set("new", e.target.checked ? "1" : "")} />
+          Only from the latest search
         </label>
         {hasFilters && (
           <button type="button" onClick={() => router.replace(pathname, { scroll: false })} className="link">

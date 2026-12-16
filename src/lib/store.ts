@@ -1,3 +1,4 @@
+import { canQuickApply } from "./ats/types";
 import "server-only";
 import { getDb, parseJson } from "./db";
 import type { LinkedInSearch } from "./sources/linkedin";
@@ -75,12 +76,24 @@ export interface FeedJob {
   workplace: Workplace;
   /** Days since posted (or found). */
   age: number | null;
+  /** Where the app found it, e.g. "Remotive" or "LinkedIn search: Python Engineer · Remote". */
+  foundVia: string | null;
+  /** When it was first found (SQL time). */
+  foundAt: string | null;
+  /** Found by the newest search for this track. */
+  isNew: boolean;
+  /** Scored before the person last changed what they want; a recheck is queued. */
+  outdated: boolean;
 }
 
 export function listFeed(profileId: number, minScore: number): FeedJob[] {
-  const rows = getDb()
+  const db = getDb();
+  const prof = db.prepare("SELECT prefs FROM profiles WHERE id = ?").get(profileId) as { prefs: number } | undefined;
+  const run = db.prepare("SELECT id FROM runs WHERE profile_id = ? ORDER BY id DESC LIMIT 1").get(profileId) as { id: number } | undefined;
+  const rows = db
     .prepare(
-      `SELECT j.*, m.score, m.summary, m.reasons, m.gaps, m.dealbreakers, a.status AS app_status,
+      `SELECT j.*, m.score, m.summary, m.reasons, m.gaps, m.dealbreakers, m.found_via, m.run_id, m.prefs AS m_prefs,
+              m.created_at AS found_at, a.status AS app_status,
               (SELECT url FROM listings l WHERE l.job_id = j.id AND l.source = 'linkedin' LIMIT 1) AS linkedin_url
        FROM jobs j
        LEFT JOIN matches m ON m.job_id = j.id AND m.profile_id = ?
@@ -115,6 +128,10 @@ export function listFeed(profileId: number, minScore: number): FeedJob[] {
       description: (r.description as string) ?? null,
     }),
     age: ageDays((r.posted_at as string) ?? null, (r.created_at as string) ?? null),
+    foundVia: (r.found_via as string) ?? null,
+    foundAt: (r.found_at as string) ?? null,
+    isNew: run != null && Number(r.run_id) === run.id,
+    outdated: r.score != null && Number(r.m_prefs ?? 0) < (prof?.prefs ?? 0),
   }));
 }
 
@@ -130,9 +147,11 @@ export interface FeedFilter {
   pay: number;
   paidOnly: boolean;
   quickOnly: boolean;
+  /** Only jobs the newest search found. */
+  newOnly: boolean;
 }
 
-export const DEFAULT_FILTER: FeedFilter = { sort: "best", days: 7, where: "", place: "", pay: 0, paidOnly: false, quickOnly: false };
+export const DEFAULT_FILTER: FeedFilter = { sort: "best", days: 7, where: "", place: "", pay: 0, paidOnly: false, quickOnly: false, newOnly: false };
 
 export function filterFromParams(sp: Record<string, string | string[] | undefined>): FeedFilter {
   const one = (k: string) => (Array.isArray(sp[k]) ? sp[k]![0] : sp[k]) ?? "";
@@ -146,27 +165,50 @@ export function filterFromParams(sp: Record<string, string | string[] | undefine
     pay: Math.max(0, Number(one("pay")) || 0),
     paidOnly: one("paid") === "1",
     quickOnly: one("quick") === "1",
+    newOnly: one("new") === "1",
   };
+}
+
+type FilterKey = "days" | "where" | "place" | "pay" | "paid" | "quick" | "new";
+
+/** Each filter as a separate test, so the page can say how many jobs each one hides. */
+function checks(f: FeedFilter): [FilterKey, (j: FeedJob) => boolean][] {
+  const place = f.place.toLowerCase();
+  const out: [FilterKey, (j: FeedJob) => boolean][] = [];
+  if (f.days) out.push(["days", (j) => j.age == null || j.age <= f.days]);
+  if (f.where) out.push(["where", (j) => j.workplace === f.where]);
+  if (place) out.push(["place", (j) => (j.location ?? "").toLowerCase().includes(place)]);
+  if (f.pay) out.push(["pay", (j) => !j.pay || j.pay.max >= f.pay]);
+  if (f.paidOnly) out.push(["paid", (j) => !!j.pay]);
+  if (f.quickOnly) out.push(["quick", (j) => canQuickApply(j.ats)]);
+  if (f.newOnly) out.push(["new", (j) => j.isNew]);
+  return out;
 }
 
 /** Apply the Jobs page filters and sort. Pure, so it's easy to test. */
 export function applyFilter(jobs: FeedJob[], f: FeedFilter): FeedJob[] {
-  const place = f.place.toLowerCase();
-  const out = jobs.filter((j) => {
-    if (f.days && j.age != null && j.age > f.days) return false;
-    if (f.where && j.workplace !== f.where) return false;
-    if (place && !(j.location ?? "").toLowerCase().includes(place)) return false;
-    if (f.paidOnly && !j.pay) return false;
-    if (f.pay && j.pay && j.pay.max < f.pay) return false;
-    if (f.quickOnly && j.ats === "linkedin") return false;
-    return true;
-  });
+  const tests = checks(f);
+  const out = jobs.filter((j) => tests.every(([, t]) => t(j)));
   const by = {
-    best: (a: FeedJob, b: FeedJob) => (b.score ?? -1) - (a.score ?? -1),
+    best: (a: FeedJob, b: FeedJob) => (b.score ?? -1) - (a.score ?? -1) || (a.age ?? 9999) - (b.age ?? 9999),
     new: (a: FeedJob, b: FeedJob) => (a.age ?? 9999) - (b.age ?? 9999),
     pay: (a: FeedJob, b: FeedJob) => (b.pay?.max ?? 0) - (a.pay?.max ?? 0),
   }[f.sort];
   return out.sort(by);
+}
+
+/**
+ * For each filter that's on, how many more jobs would show if just that filter were off.
+ * Lets the page say "40 more are older than a week" instead of a bare count.
+ */
+export function hiddenBy(jobs: FeedJob[], f: FeedFilter): { key: FilterKey; count: number }[] {
+  const tests = checks(f);
+  return tests
+    .map(([key], i) => ({
+      key,
+      count: jobs.filter((j) => !tests[i][1](j) && tests.every(([, t], k) => k === i || t(j))).length,
+    }))
+    .filter((h) => h.count > 0);
 }
 
 /** The places jobs in the feed are in, most common first, for the place filter. */

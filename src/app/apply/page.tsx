@@ -1,3 +1,4 @@
+import { canQuickApply } from "@/lib/ats/types";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getProfile } from "@/lib/profile";
@@ -12,7 +13,7 @@ export default async function ApplySession({ searchParams }: PageProps<"/apply">
   const sp = await searchParams;
   const queue = listFeed(profile.id, 50).filter((j) => j.score != null && (!j.applicationStatus || j.applicationStatus === "drafted"));
   // Jobs Quick apply can fill go first.
-  queue.sort((a, b) => Number(a.ats === "linkedin") - Number(b.ats === "linkedin") || (b.score ?? 0) - (a.score ?? 0));
+  queue.sort((a, b) => Number(!canQuickApply(a.ats)) - Number(!canQuickApply(b.ats)) || (b.score ?? 0) - (a.score ?? 0));
   const next = queue[0];
   if (next) redirect(`/apply/${next.id}${sp.sent ? "?sent=1" : ""}`);
   return (

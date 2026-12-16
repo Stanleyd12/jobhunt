@@ -2,7 +2,8 @@ import "server-only";
 import { getDb, parseJson } from "./db";
 import { getProfile, pinProfile, activeProfileId } from "./profile";
 import { planSearches, screenCards } from "./plan";
-import { emptyReport, ingestBoardJob, ingestLinkedInIds, knownApplyUrls } from "./pipeline";
+import { clearFoundVia, emptyReport, foundVia, ingestBoardJob, ingestLead, ingestLinkedInIds, knownApplyUrls, rescoreJob, staleMatches } from "./pipeline";
+import { searchJobSites, SITE_NAMES } from "./sources/jobsites";
 import { listSources, markSourceRun } from "./store";
 import { runSearch } from "./sources/linkedin";
 import { findCompanyBoard, suggestCompanies } from "./sources/companies";
@@ -20,8 +21,12 @@ const MAX_BOARD_JOBS_PER_RUN = Number(process.env.JOBHUNT_MAX_BOARD_JOBS ?? 60);
 const DAILY_HOURS = 20;
 /** Board postings older than this are skipped: old postings rarely reply. */
 const MAX_AGE_DAYS = Number(process.env.JOBHUNT_MAX_AGE_DAYS ?? 30);
+/** Most jobs from other job sites (Remotive, The Muse...) scored in one run. */
+const MAX_SITE_JOBS_PER_RUN = Number(process.env.JOBHUNT_MAX_SITE_JOBS ?? 50);
+/** Most earlier matches rechecked per run after the person changes what they want. */
+const MAX_RECHECK_PER_RUN = Number(process.env.JOBHUNT_MAX_RECHECK ?? 60);
 
-export type RunPhase = "email" | "planning" | "boards" | "scoring" | "linkedin" | "checking" | "done";
+export type RunPhase = "email" | "planning" | "rechecking" | "boards" | "scoring" | "sites" | "linkedin" | "checking" | "done";
 
 export interface RunProgress {
   step: string;
@@ -35,6 +40,10 @@ export interface RunProgress {
   companiesTotal?: number;
   /** Jobs found directly on company boards (all can use Quick apply). */
   fromBoards?: number;
+  /** Jobs found on other job sites. */
+  fromSites?: number;
+  /** Earlier matches rechecked against new preferences. */
+  rechecked?: number;
   searchesDone: number;
   searchesTotal: number;
   listingsSeen: number;
@@ -140,6 +149,7 @@ export function startDiscovery(trigger: "resume" | "daily" | "manual", opts: { r
   g.__jobhuntRun = discover(runId, profileId, opts.replan ?? false).finally(() => {
     g.__jobhuntRun = null;
     pinProfile(null);
+    clearFoundVia();
   });
   return true;
 }
@@ -191,6 +201,7 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     // 0. Your inbox: job alerts and replies about applications.
     if (emailAccount()) {
       phase("email");
+      foundVia("Email", runId);
       p.step = "Reading your inbox for job alerts and replies";
       save();
       const r = await checkInbox();
@@ -209,6 +220,21 @@ async function discover(runId: number, profileId: number, replan: boolean) {
       const n = await regenerateAutoSearches(profileId);
       note(`Planned ${n} places to look`);
     }
+    // What the person wants changed since some jobs were scored: recheck the best of those first.
+    const stale = staleMatches(profileId, profile.prefs, MAX_RECHECK_PER_RUN);
+    if (stale.length) {
+      phase("rechecking", stale.length);
+      for (const [i, jobId] of stale.entries()) {
+        p.step = `Rechecking jobs against what you want now (${i + 1} of ${stale.length})`;
+        if (i % 5 === 0) save();
+        const r = emptyReport();
+        await rescoreJob(jobId, r);
+        p.rechecked = (p.rechecked ?? 0) + r.scored;
+        p.phaseDone = i + 1;
+      }
+      note(`Rechecked ${p.rechecked ?? 0} earlier jobs against what you want now`);
+    }
+
     const companies = mine().filter((s) => s.kind === "company");
     const searches = mine().filter((s) => s.kind === "linkedin_search");
     p.searchesTotal = searches.length;
@@ -220,6 +246,7 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     phase("boards", companies.length);
     for (const c of companies) {
       p.step = `Looking at ${c.config.name ?? c.label}'s job board`;
+      foundVia(`${c.config.name ?? c.label}'s job board`, runId);
       save();
       try {
         const found = await findCompanyBoard({
@@ -254,6 +281,7 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     phase("scoring", toScore.length);
     for (const [i, j] of toScore.entries()) {
       p.step = `Reading ${j.title} at ${j.company}`;
+      foundVia(`${j.company}'s job board`, runId);
       save();
       const r = emptyReport();
       const id = await ingestBoardJob(j, r);
@@ -265,15 +293,63 @@ async function discover(runId: number, profileId: number, replan: boolean) {
       p.errors.push(...r.errors);
     }
 
+    // B. Other job sites with open feeds: mostly remote boards, where LinkedIn's logged-out search is weakest.
+    const t = profile.data.targets;
+    const remoteOk = t.remote !== "onsite_only";
+    const words = [...new Set([...t.roles, ...searches.map((x) => x.config.keywords as string)].map((w) => w.trim()).filter(Boolean))];
+    phase("sites", 1);
+    p.step = "Searching remote job sites and The Muse";
+    save();
+    const leads = await searchJobSites(words, {
+      remote: remoteOk,
+      places: t.locations.filter((l) => !/remote/i.test(l)).map((l) => l.trim()),
+      onSite: (site, n, err) => note(err ? `${SITE_NAMES[site] ?? site}: couldn't reach it` : `${SITE_NAMES[site] ?? site}: ${n} jobs`),
+    });
+    p.listingsSeen += leads.length;
+    const seenLead = db.prepare(
+      `SELECT 1 FROM listings l JOIN matches m ON m.job_id = l.job_id AND m.profile_id = ? WHERE l.source = ? AND l.source_id = ?`,
+    );
+    const freshLeads = leads.filter((l) => {
+      const age = ageDays(l.postedAt, null);
+      return (age == null || age <= MAX_AGE_DAYS) && !seenLead.get(profileId, l.site, l.id);
+    });
+    const goodLeads: typeof freshLeads = [];
+    for (let i = 0; i < freshLeads.length; i += 250) goodLeads.push(...(await screenCards(profile.data, freshLeads.slice(i, i + 250))));
+    // Newest first: recent postings get replies.
+    goodLeads.sort((a, b) => (ageDays(a.postedAt, null) ?? 99) - (ageDays(b.postedAt, null) ?? 99));
+    const siteJobs = goodLeads.slice(0, MAX_SITE_JOBS_PER_RUN);
+    note(`Job sites: ${leads.length} found, ${goodLeads.length} worth a look`);
+    phase("sites", siteJobs.length);
+    const siteCache: BoardCache = new Map();
+    for (const [i, l] of siteJobs.entries()) {
+      p.step = `Reading ${l.title} at ${l.company} (${SITE_NAMES[l.site] ?? l.site})`;
+      foundVia(`${SITE_NAMES[l.site] ?? l.site}`, runId);
+      save();
+      const r = emptyReport();
+      const id = await ingestLead(l, r, siteCache).catch((e) => {
+        p.errors.push(`${l.title} at ${l.company}: ${(e as Error).message}`);
+        return null;
+      });
+      if (id) scoreLine(id, l.title, l.company);
+      p.fromSites = (p.fromSites ?? 0) + (r.new ? 1 : 0);
+      p.scored += r.scored;
+      p.phaseDone = i + 1;
+    }
+
     const boardSeen = p.listingsSeen;
     // 1. Collect search results from every search (a few pages each).
     const cards = new Map<string, Awaited<ReturnType<typeof runSearch>>[number]>();
+    const cardFrom = new Map<string, string>();
     phase("linkedin", searches.length);
     for (const s of searches) {
       p.step = `Searching LinkedIn for ${s.label}`;
       save();
       try {
-        for (const c of await runSearch({ ...s.config, maxPages: Math.min(s.config.maxPages ?? 2, 2) })) cards.set(c.jobId, c);
+        // The past week, not just the past day: most good postings stay open for weeks.
+        for (const c of await runSearch({ ...s.config, postedWithin: s.config.postedWithin ?? 7 * 86400, maxPages: Math.min(s.config.maxPages ?? 3, 3) })) {
+          if (!cards.has(c.jobId)) cardFrom.set(c.jobId, s.label);
+          cards.set(c.jobId, c);
+        }
         markSourceRun(s.id);
       } catch (e) {
         if (e instanceof ThrottledError) {
@@ -309,6 +385,7 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     for (const c of toOpen) {
       if (p.throttled) break;
       p.step = `Finding ${c.title} at ${c.company} on their own site`;
+      foundVia(`LinkedIn search: ${cardFrom.get(c.jobId) ?? "jobs"}`, runId);
       save();
       const r = await ingestLinkedInIds([c.jobId], [c], cache);
       p.opened++;

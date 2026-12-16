@@ -88,6 +88,7 @@ export function shortPlace(location: string | null): string {
   return location
     .replace(/\b(United States( of America)?|USA)\b/gi, "")
     .replace(/\((remote|hybrid|on-?site)\)/gi, "")
+    .replace(/\(\s*\)/g, "")
     .replace(/,\s*,/g, ",")
     .replace(/\s{2,}/g, " ")
     .trim()
@@ -102,4 +103,11 @@ export function placeLine(location: string | null, workplace: Workplace): string
   if (!place) return how;
   if (!how || place.toLowerCase().includes(how.toLowerCase())) return place;
   return `${place} · ${how}`;
+}
+
+/** "Dec 16" from a SQL time ("2026-12-16 21:04:00", UTC) or an ISO time. */
+export function shortDay(t: string | null): string {
+  if (!t) return "";
+  const d = new Date(t.includes("T") ? t : t.replace(" ", "T") + "Z");
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }

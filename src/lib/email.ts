@@ -12,6 +12,8 @@ import { structured } from "./claude";
 
 export interface Email {
   uid: number;
+  /** The Message-ID header, used to link straight to the email. */
+  messageId: string;
   from: string;
   fromName: string;
   subject: string;
@@ -43,7 +45,20 @@ export function emailAccount(): string | null {
   return config()?.user ?? null;
 }
 
-/** Recent Inbox messages, newest last. */
+/** Sites whose job alert emails we always read, wherever Gmail filed them (except Spam and Trash). */
+export const JOB_SITES = ["linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com", "wellfound.com", "dice.com", "builtin.com", "monster.com", "simplyhired.com", "otta.com", "welcometothejungle.com", "hired.com", "themuse.com", "remotive.com", "weworkremotely.com", "greenhouse.io", "lever.co", "ashbyhq.com", "workablemail.com", "smartrecruiters.com", "myworkday.com"];
+
+export function gmailQuery(days: number): string {
+  return `newer_than:${days}d -in:spam -in:trash -in:sent -in:drafts {(in:inbox -category:promotions -category:social) from:(${JOB_SITES.join(" OR ")})}`;
+}
+
+/** Link that opens one email in Gmail, or null for other providers. */
+export function emailLink(messageId: string): string | null {
+  if (!config()?.gmail || messageId.startsWith("uid-")) return null;
+  return `https://mail.google.com/mail/u/0/#search/rfc822msgid%3A${encodeURIComponent(messageId.replace(/^<|>$/g, ""))}`;
+}
+
+/** Recent messages, newest last. */
 export async function fetchRecent(opts: { since: Date; max?: number }): Promise<Email[]> {
   const cfg = config();
   if (!cfg) return [];
@@ -53,10 +68,17 @@ export async function fetchRecent(opts: { since: Date; max?: number }): Promise<
   await client.connect();
   const out: Email[] = [];
   try {
-    const lock = await client.getMailboxLock("INBOX", { readOnly: true });
+    // On Gmail, search All Mail so job alerts that skip the Inbox (filters, the Updates or Promotions tab) are still found.
+    // The search itself excludes Spam and Trash, and only lets Promotions/Social mail through from job sites.
+    let box = "INBOX";
+    if (cfg.gmail) {
+      const all = (await client.list()).find((b) => b.specialUse === "\\All");
+      if (all) box = all.path;
+    }
+    const lock = await client.getMailboxLock(box, { readOnly: true });
     try {
       const days = Math.max(1, Math.ceil((Date.now() - opts.since.getTime()) / 86_400_000));
-      const query = cfg.gmail ? { gmraw: `in:inbox -in:spam -category:promotions -category:social newer_than:${days}d` } : { since: opts.since };
+      const query = cfg.gmail ? { gmraw: gmailQuery(days) } : { since: opts.since };
       const uids = ((await client.search(query, { uid: true })) || []) as number[];
       const pick = uids.slice(-(opts.max ?? 60));
       if (pick.length) {
@@ -70,6 +92,7 @@ export async function fetchRecent(opts: { since: Date; max?: number }): Promise<
           const from = parsed.from?.value?.[0];
           out.push({
             uid: m.uid,
+            messageId: parsed.messageId ?? `uid-${m.uid}`,
             from: (from?.address ?? "").toLowerCase(),
             fromName: from?.name ?? "",
             subject: parsed.subject ?? "",
@@ -200,7 +223,7 @@ export async function triage(mails: Email[]) {
  */
 export async function syncInbox(handlers: {
   onLeads: (mail: Email) => Promise<number>;
-  onUpdate: (u: { company: string; role: string; status: string; summary: string; subject: string }) => boolean;
+  onUpdate: (u: { company: string; role: string; status: string; summary: string; subject: string }, mail: Email) => boolean;
 }): Promise<SyncReport> {
   const report: SyncReport = { read: 0, alerts: 0, updates: [], outreach: [], leadsAdded: 0, skippedSuspicious: 0 };
   if (!config()) return report;
@@ -223,7 +246,7 @@ export async function syncInbox(handlers: {
           report.alerts++;
           report.leadsAdded += await handlers.onLeads(mail).catch(() => 0);
         } else if (t.kind === "application_update" && t.status !== "none") {
-          const matched = handlers.onUpdate({ company: t.company, role: t.role, status: t.status, summary: t.summary, subject: mail.subject });
+          const matched = handlers.onUpdate({ company: t.company, role: t.role, status: t.status, summary: t.summary, subject: mail.subject }, mail);
           report.updates.push({ company: t.company, role: t.role, status: t.status, summary: t.summary, matched });
         } else if (t.kind === "recruiter_outreach") {
           report.outreach.push({ company: t.company, role: t.role, summary: t.summary, from: mail.fromName || mail.from, subject: mail.subject });

@@ -1,14 +1,15 @@
 import Link from "next/link";
 import { getProfile } from "@/lib/profile";
-import { listApplications, listFeed, sentToday, STATUSES } from "@/lib/store";
-import { setStatus } from "./actions";
+import { listApplications, listFeed, sentToday } from "@/lib/store";
+import { deleteDraft, dismissEmailNews } from "./actions";
+import { emailNews, listApplied } from "@/lib/applied";
 import { DAILY_CAP, tidySendSessions } from "@/lib/apply";
 import { sessionsNeedingYou } from "@/lib/apply/session";
 import { maybeStartDailyRun } from "@/lib/discovery";
-import { FitMeter, Monogram } from "@/components/ScoreBadge";
+import { FitMeter, Monogram, StatusPill } from "@/components/ScoreBadge";
 import { RunBanner } from "@/components/RunBanner";
 import { StartForm } from "@/components/StartForm";
-import { placeLine } from "@/lib/jobfacts";
+import { placeLine, shortDay } from "@/lib/jobfacts";
 
 export const dynamic = "force-dynamic";
 
@@ -27,14 +28,17 @@ export default function HomePage() {
   maybeStartDailyRun();
   const p = profile.data;
   const t = p.targets;
-  const apps = listApplications(profile.id);
+  const apps = listApplications(profile.id).filter((a) => a.status !== "drafted");
+  const sentRows = listApplied(profile.id, "sent");
+  const drafts = listApplied(profile.id, "drafts");
+  const news = emailNews(profile.id);
   tidySendSessions();
   const needYou = sessionsNeedingYou(profile.id);
   const ready = listFeed(profile.id, 55)
     .filter((j) => !j.applicationStatus && j.score != null)
     .slice(0, 5);
   const count = (...s: string[]) => apps.filter((a) => s.includes(a.status)).length;
-  const applied = apps.filter((a) => a.status !== "drafted").length;
+  const applied = apps.length;
   const stats = [
     { label: "Applied", value: applied },
     { label: "Heard back", value: count("viewed", "interview", "offer", "rejected") },
@@ -99,6 +103,35 @@ export default function HomePage() {
                 <Link href={`/apply/${n.jobId}`} className="btn">
                   Take a look
                 </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {news.length > 0 && (
+        <section className="rounded-2xl border-2 border-teal bg-teal-soft/40 p-5">
+          <h2 className="text-xl font-semibold">New from your email</h2>
+          <ul className="mt-3 space-y-3">
+            {news.slice(0, 6).map((e) => (
+              <li key={e.id} className="flex flex-wrap items-center gap-3">
+                <Monogram name={e.company} />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">
+                    {e.title} at {e.company}
+                  </p>
+                  <p className="text-sm text-ink-2">
+                    {shortDay(e.receivedAt)}: {e.summary || e.subject}
+                  </p>
+                </div>
+                <StatusPill status={e.status} />
+                <Link href={`/applied/${e.jobId}`} className="btn">
+                  See it
+                </Link>
+                <form action={dismissEmailNews}>
+                  <input type="hidden" name="id" value={e.id} />
+                  <button className="btn-ghost text-muted">Got it</button>
+                </form>
               </li>
             ))}
           </ul>
@@ -193,37 +226,72 @@ export default function HomePage() {
         )}
       </section>
 
-      {/* Your applications */}
-      <section>
-        <h2 className="text-2xl font-semibold">Your applications</h2>
-        {apps.length === 0 ? (
-          <p className="mt-3 text-sm text-ink-2">Nothing sent yet. When you apply, it shows up here with why you applied and where it stands.</p>
-        ) : (
-          <ul className="mt-4 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
-            {apps.map((a) => (
-              <li key={a.id} className="flex flex-wrap items-center gap-4 px-5 py-4">
+      {/* Drafts: started but not sent. Kept apart so they don't count as applications. */}
+      {drafts.length > 0 && (
+        <section>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <h2 className="text-2xl font-semibold">Drafts</h2>
+            <Link href="/applied?tab=drafts" className="link text-sm">
+              All drafts
+            </Link>
+          </div>
+          <p className="text-sm text-muted">Started but not sent yet.</p>
+          <ul className="mt-3 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+            {drafts.slice(0, 4).map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center gap-4 px-5 py-3">
                 <Monogram name={a.company} />
                 <div className="min-w-0 flex-1">
-                  <Link href={`/apply/${a.jobId}`} className="font-medium hover:underline">
-                    {a.title}
-                  </Link>
+                  <p className="font-medium">{a.title}</p>
                   <p className="truncate text-sm text-muted">
-                    {a.company}
-                    {a.sentAt ? ` · sent ${a.sentAt.slice(0, 10)}` : ""}
-                    {a.summary ? ` · ${a.summary}` : ""}
+                    {a.company} · started {shortDay(a.createdAt)}
                   </p>
                 </div>
-                <form action={setStatus} className="flex items-center gap-2">
+                <Link href={`/apply/${a.jobId}`} className="btn">
+                  Finish
+                </Link>
+                <form action={deleteDraft}>
                   <input type="hidden" name="jobId" value={a.jobId} />
-                  <select name="status" defaultValue={a.status} aria-label="Update status" className="input w-auto py-1.5 text-xs">
-                    {STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s === "ghosted" ? "no reply" : s}
-                      </option>
-                    ))}
-                  </select>
-                  <button className="link text-xs">Update</button>
+                  <button className="btn-ghost text-muted">Delete</button>
                 </form>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Your applications: only ones actually sent */}
+      <section>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <h2 className="text-2xl font-semibold">Your applications</h2>
+          {sentRows.length > 0 && (
+            <Link href="/applied" className="link text-sm">
+              See all {sentRows.length}
+            </Link>
+          )}
+        </div>
+        {sentRows.length === 0 ? (
+          <p className="mt-3 text-sm text-ink-2">Nothing sent yet. When you apply, it shows up here with where it stands and any emails about it.</p>
+        ) : (
+          <ul className="mt-4 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+            {sentRows.slice(0, 6).map((a) => (
+              <li key={a.id}>
+                <Link href={`/applied/${a.jobId}`} className="flex flex-wrap items-center gap-4 px-5 py-4 hover:bg-paper-2">
+                  <Monogram name={a.company} />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">{a.title}</p>
+                    <p className="truncate text-sm text-muted">
+                      {a.company}
+                      {a.sentAt ? ` · sent ${shortDay(a.sentAt)}` : ""}
+                    </p>
+                    {a.lastEmail && (
+                      <p className={`mt-1 truncate text-sm ${a.unseen ? "font-medium text-tang-dark" : "text-ink-2"}`}>
+                        ✉ {a.lastEmail.summary || a.lastEmail.subject}
+                      </p>
+                    )}
+                  </div>
+                  {a.unseen > 0 && <span className="chip bg-tang text-white">{a.unseen} new</span>}
+                  <StatusPill status={a.status} />
+                </Link>
               </li>
             ))}
           </ul>

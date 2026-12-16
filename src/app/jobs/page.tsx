@@ -1,7 +1,8 @@
+import { canQuickApply } from "@/lib/ats/types";
 import Link from "next/link";
 import { Suspense } from "react";
 import { getProfile } from "@/lib/profile";
-import { applyFilter, DEFAULT_FILTER, filterFromParams, listFeed, topPlaces } from "@/lib/store";
+import { applyFilter, DEFAULT_FILTER, filterFromParams, hiddenBy, listFeed, topPlaces, type FeedFilter } from "@/lib/store";
 import { FilterBar } from "@/components/FilterBar";
 import { explainMatch } from "@/lib/strength";
 import { ageLabel, placeLine } from "@/lib/jobfacts";
@@ -13,6 +14,44 @@ import { RunBanner } from "@/components/RunBanner";
 import { SpeakBox } from "@/components/SpeakBox";
 
 export const dynamic = "force-dynamic";
+
+const DAYS_WORD: Record<number, string> = { 1: "a day", 3: "3 days", 7: "a week", 14: "2 weeks", 30: "a month" };
+const PAST_WORD: Record<number, string> = { 1: "past day", 3: "past 3 days", 7: "past week", 14: "past 2 weeks", 30: "past month" };
+const WHERE_WORD = { remote: "remote", hybrid: "hybrid", onsite: "on-site", "": "" };
+
+/** Plain words for what each filter hides, and the URL param that turns it off. */
+function hiddenWords(key: string, n: number, f: FeedFilter): { text: string; param: string; off: string } {
+  const jobs = `${n} job${n === 1 ? "" : "s"}`;
+  switch (key) {
+    case "days":
+      return { text: `${jobs} posted more than ${DAYS_WORD[f.days] ?? `${f.days} days`} ago`, param: "days", off: "0" };
+    case "where":
+      return { text: `${jobs} that aren't ${WHERE_WORD[f.where]}`, param: "where", off: "" };
+    case "place":
+      return { text: `${jobs} outside ${f.place}`, param: "place", off: "" };
+    case "pay":
+      return { text: `${jobs} paying under $${Math.round(f.pay / 1000)}K`, param: "pay", off: "" };
+    case "paid":
+      return { text: `${jobs} that don't list pay`, param: "paid", off: "" };
+    case "quick":
+      return { text: `${jobs} you apply to on their own site`, param: "quick", off: "" };
+    default:
+      return { text: `${jobs} found by earlier searches`, param: "new", off: "" };
+  }
+}
+
+function hrefWithout(sp: Record<string, string | string[] | undefined>, param: string, value: string) {
+  const next = new URLSearchParams();
+  for (const [k, v] of Object.entries(sp)) if (typeof v === "string" && k !== param) next.set(k, v);
+  if (value) next.set(param, value);
+  return `/jobs${next.size ? `?${next}` : ""}`;
+}
+
+function shortDate(sql: string | null) {
+  if (!sql) return "";
+  const d = new Date(sql.replace(" ", "T") + (sql.includes("T") ? "" : "Z"));
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
 
 export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
   const profile = getProfile();
@@ -33,6 +72,9 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
   // Jobs you already applied to live on Home, so this list is only what is still open to you.
   const open = listFeed(profile.id, min).filter((j) => !j.applicationStatus || j.applicationStatus === "drafted");
   const jobs = applyFilter(open, filter);
+  const hidden = hiddenBy(open, filter);
+  const tangled = open.length - jobs.length - hidden.reduce((n, h) => n + h.count, 0);
+  const staleCount = open.filter((j) => j.outdated).length;
   const t = profile.data.targets;
   const vague = t.industries_preferred.length === 0 && t.interests.length === 0 && !t.min_salary;
 
@@ -62,7 +104,7 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
       </details>
 
       <Suspense>
-        <FilterBar places={topPlaces(open)} defaults={{ sort: "best", days: String(DEFAULT_FILTER.days), where: "", place: "", pay: "", min: "" }} />
+        <FilterBar places={topPlaces(open)} defaults={{ sort: "best", days: String(DEFAULT_FILTER.days), where: "", place: "", pay: "", min: "", new: "" }} />
       </Suspense>
 
       <details className="text-sm">
@@ -81,10 +123,43 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
         </div>
       </details>
 
-      <p className="text-sm text-muted">
-        {jobs.length} job{jobs.length === 1 ? "" : "s"}
-        {open.length > jobs.length ? ` (${open.length - jobs.length} hidden by filters)` : ""}
-      </p>
+      {/* Say plainly what's showing and what the filters hide, with one tap to show each group. */}
+      <div className="rounded-xl bg-paper-2 px-4 py-3 text-sm">
+        <p className="font-medium text-ink">
+          Showing {jobs.length} of {open.length} job{open.length === 1 ? "" : "s"}
+          {filter.days ? `, posted in the ${PAST_WORD[filter.days] ?? `past ${filter.days} days`}` : ""}
+          {filter.where ? `, ${WHERE_WORD[filter.where]}` : ""}
+          {filter.place ? `, in ${filter.place}` : ""}.
+        </p>
+        {hidden.length > 0 && (
+          <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-ink-2">
+            {hidden.map((h) => {
+              const w = hiddenWords(h.key, h.count, filter);
+              return (
+                <li key={h.key}>
+                  Hidden: {w.text}.{" "}
+                  <Link href={hrefWithout(sp, w.param, w.off)} className="link" scroll={false}>
+                    Show them
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {tangled > 0 && (
+          <p className="mt-1.5 text-ink-2">
+            {tangled} more {tangled === 1 ? "is" : "are"} hidden by more than one filter.{" "}
+            <Link href="/jobs?days=0" className="link" scroll={false}>
+              Clear all filters
+            </Link>
+          </p>
+        )}
+        {staleCount > 0 && (
+          <p className="mt-1.5 text-amber-ink">
+            {staleCount} job{staleCount === 1 ? " was" : "s were"} matched against what you wanted before your last change. The next search rechecks them first.
+          </p>
+        )}
+      </div>
 
       {jobs.length === 0 ? (
         <div className="card text-sm text-ink-2">
@@ -108,6 +183,16 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
                     <p className="text-sm text-muted">
                       {j.company}
                       {ageLabel(j.age) ? ` · ${ageLabel(j.age)}` : ""}
+                    </p>
+                    <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                      {j.isNew && <span className="chip chip-good">New</span>}
+                      {j.foundVia && (
+                        <span>
+                          Found on {j.foundVia}
+                          {j.foundAt ? `, ${shortDate(j.foundAt)}` : ""}
+                        </span>
+                      )}
+                      {j.outdated && <span className="text-amber-ink">Matched to your old preferences, rechecking</span>}
                     </p>
                   </div>
                   {/* The two things people decide on first: pay and place. */}
@@ -152,7 +237,7 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
                     <Link href={`/apply/${j.id}`} className="btn">
                       Finish application
                     </Link>
-                  ) : !j.applicationStatus && j.ats !== "linkedin" ? (
+                  ) : !j.applicationStatus && canQuickApply(j.ats) ? (
                     <Link href={`/apply/${j.id}`} className="btn">
                       Quick apply
                     </Link>

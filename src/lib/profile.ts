@@ -101,13 +101,15 @@ export interface ProfileRow {
   id: number;
   data: Profile;
   resumeFilename: string | null;
+  /** Goes up by one each time the person changes what they're looking for. Matches remember the version they were scored on. */
+  prefs: number;
 }
 
-function rowToProfile(row: { id: number; data: string; resume_filename: string | null }): ProfileRow {
+function rowToProfile(row: { id: number; data: string; resume_filename: string | null; prefs?: number }): ProfileRow {
   const data = parseJson<Profile>(row.data, null as unknown as Profile);
   // Profiles saved before tracks existed have no track name.
   if (data && !data.track) data.track = data.headline || "My job search";
-  return { id: row.id, data, resumeFilename: row.resume_filename };
+  return { id: row.id, data, resumeFilename: row.resume_filename, prefs: Number(row.prefs ?? 0) };
 }
 
 /** Background runs pin the track they started for, so switching tracks mid-run doesn't mix them up. */
@@ -135,14 +137,15 @@ export function setActiveProfile(id: number) {
 export function getProfile(id?: number | null): ProfileRow | null {
   const want = id ?? activeProfileId();
   if (want == null) return null;
-  const row = getDb().prepare("SELECT id, data, resume_filename FROM profiles WHERE id = ?").get(want) as
-    | { id: number; data: string; resume_filename: string | null }
+  const row = getDb().prepare("SELECT id, data, resume_filename, prefs FROM profiles WHERE id = ?").get(want) as
+    | { id: number; data: string; resume_filename: string | null; prefs: number }
     | undefined;
   return row ? rowToProfile(row) : null;
 }
 
 export function listProfiles(): ProfileRow[] {
-  const rows = getDb().prepare("SELECT id, data, resume_filename FROM profiles ORDER BY id").all() as {
+  const rows = getDb().prepare("SELECT id, data, resume_filename, prefs FROM profiles ORDER BY id").all() as {
+    prefs: number;
     id: number;
     data: string;
     resume_filename: string | null;
@@ -155,6 +158,10 @@ export function saveProfile(data: Profile, resume?: { name: string; type: string
   const db = getDb();
   const existing = getProfile(id);
   if (!existing) return createProfile(data, resume);
+  // New targets mean earlier match scores are out of date: they get rechecked on the next search.
+  if (JSON.stringify(existing.data.targets) !== JSON.stringify(data.targets)) {
+    db.prepare("UPDATE profiles SET prefs = prefs + 1 WHERE id = ?").run(existing.id);
+  }
   if (resume) {
     db.prepare(
       "UPDATE profiles SET data = ?, resume_filename = ?, resume_mime = ?, resume_blob = ?, updated_at = datetime('now') WHERE id = ?",
