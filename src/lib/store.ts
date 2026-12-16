@@ -66,7 +66,7 @@ export function listFeed(profileId: number, minScore: number): FeedJob[] {
        LEFT JOIN matches m ON m.job_id = j.id AND m.profile_id = ?
        LEFT JOIN applications a ON a.job_id = j.id AND a.profile_id = ?
        WHERE j.status = 'open' AND COALESCE(m.dismissed, 0) = 0 AND (m.score IS NULL OR m.score >= ?)
-       ORDER BY a.status IS NOT NULL, m.score DESC NULLS LAST, j.created_at DESC
+       ORDER BY COALESCE(a.status, 'drafted') != 'drafted', m.score DESC NULLS LAST, j.created_at DESC
        LIMIT 200`,
     )
     .all(profileId, profileId, minScore) as Record<string, unknown>[];

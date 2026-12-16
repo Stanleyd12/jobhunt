@@ -2,11 +2,11 @@ import Link from "next/link";
 import { getProfile } from "@/lib/profile";
 import { listApplications, sentToday, STATUSES } from "@/lib/store";
 import { setStatus } from "./actions";
+import { DAILY_CAP } from "@/lib/apply";
 import { ScoreBadge, StatusPill } from "@/components/ScoreBadge";
 
 export const dynamic = "force-dynamic";
 
-const DAILY_CAP = Number(process.env.JOBHUNT_DAILY_CAP ?? 15);
 
 export default function TrackerPage() {
   const profile = getProfile();

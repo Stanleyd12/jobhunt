@@ -2,6 +2,7 @@ import Link from "next/link";
 import { getProfile } from "@/lib/profile";
 import { listFeed, unresolvedCount } from "@/lib/store";
 import { dismiss, markApplied, rescore } from "../actions";
+import { quickApply } from "../apply/actions";
 import { ActionForm } from "@/components/ActionForm";
 import { ScoreBadge, StatusPill } from "@/components/ScoreBadge";
 
@@ -33,6 +34,7 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
   const min = Number(sp.min ?? 60);
   const jobs = listFeed(profile.id, min);
   const unresolved = unresolvedCount();
+  const justSent = sp.sent === "1";
 
   return (
     <div className="space-y-6">
@@ -51,6 +53,12 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
           ))}
         </div>
       </div>
+
+      {justSent && (
+        <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-sm text-emerald-900">
+          Sent. It&apos;s on your <Link href="/" className="underline">tracker</Link>. On to the next one.
+        </div>
+      )}
 
       <ActionForm action={rescore} submitLabel="Score new jobs" pendingLabel="Scoring…" submitClassName="btn-ghost" />
 
@@ -100,9 +108,15 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
             )}
 
             <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
-              <button className="btn" disabled title="Tailored drafts and preview are the next step being built">
-                Quick apply
-              </button>
+              {j.applicationStatus === "drafted" ? (
+                <Link href={`/apply/${j.id}`} className="btn">
+                  Review draft
+                </Link>
+              ) : !j.applicationStatus ? (
+                <ActionForm action={quickApply} submitLabel="Quick apply" pendingLabel="Drafting…" className="-mt-3">
+                  <input type="hidden" name="jobId" value={j.id} />
+                </ActionForm>
+              ) : null}
               <a href={j.applyUrl} target="_blank" rel="noreferrer" className="btn-ghost">
                 Open on {ATS_LABEL[j.ats] ?? "company site"} ↗
               </a>

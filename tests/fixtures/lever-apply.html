@@ -1,0 +1,27 @@
+<html><head><title>SoundCo - Audio Software Engineer</title></head><body>
+<form class="search"><input type="search" name="q"></form>
+<form id="application-form" action="/thanks" method="get" onsubmit="event.preventDefault(); document.body.innerHTML='<h2>Thank you for applying to SoundCo!</h2>';">
+  <div class="application-question">
+    <div class="application-label">Resume/CV<span class="required">✱</span></div>
+    <input type="file" name="resume" id="resume-upload-input" style="opacity:0;position:absolute" required>
+  </div>
+  <label for="name">Full name *</label><input id="name" name="name" type="text" required>
+  <label for="email">Email *</label><input id="email" name="email" type="email" required>
+  <label for="phone">Phone</label><input id="phone" name="phone" type="tel">
+  <div><div class="application-label">LinkedIn URL</div><input name="urls[LinkedIn]" type="text"></div>
+  <label for="why">Why do you want to work at SoundCo? *</label><textarea id="why" name="cards[abc][field0]" required></textarea>
+  <label for="auth">Are you legally authorized to work in the US? *</label>
+  <select id="auth" name="cards[abc][field1]" required><option value="">Select...</option><option>Yes</option><option>No</option></select>
+  <fieldset><legend>Which areas interest you?</legend>
+    <label><input type="checkbox" name="areas" value="dsp"> DSP</label>
+    <label><input type="checkbox" name="areas" value="web"> Web</label>
+    <label><input type="checkbox" name="areas" value="ml"> Machine learning</label>
+  </fieldset>
+  <fieldset><legend>Gender (voluntary)</legend>
+    <label><input type="radio" name="eeo_gender" value="m"> Male</label>
+    <label><input type="radio" name="eeo_gender" value="f"> Female</label>
+    <label><input type="radio" name="eeo_gender" value="d"> Decline to self-identify</label>
+  </fieldset>
+  <input type="hidden" name="token" value="x">
+  <button type="submit">Submit application</button>
+</form></body></html>
