@@ -60,8 +60,8 @@ function saveDraft(profileId: number, jobId: number, draft: Draft) {
 }
 
 /** Read the real application form and draft every answer. Nothing is sent. */
-export async function prepareApplication(jobId: number): Promise<Draft> {
-  const profile = getProfile();
+export async function prepareApplication(jobId: number, profileId?: number): Promise<Draft> {
+  const profile = getProfile(profileId);
   if (!profile) throw new Error("Upload your resume first.");
   const job = getJob(jobId);
   if (!canQuickApply(job.ats)) {

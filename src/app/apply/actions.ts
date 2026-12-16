@@ -19,6 +19,7 @@ export async function quickApply(_: ActionState, form: FormData): Promise<Action
   if (!existing?.draft || form.get("redo") === "1") {
     try {
       await prepareApplication(jobId);
+      getDb().prepare("UPDATE applications SET draft_state = NULL, draft_error = NULL WHERE profile_id = ? AND job_id = ?").run(profile.id, jobId);
     } catch (e) {
       return { ok: false, message: `Couldn't prepare it: ${(e as Error).message.split("\n")[0]}` };
     }

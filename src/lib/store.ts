@@ -72,6 +72,8 @@ export interface FeedJob {
   gaps: string[];
   dealbreakers: string[];
   applicationStatus: string | null;
+  /** For drafts started from the Jobs page: still being written, or failed. */
+  draftState: string | null;
   pay: Pay | null;
   workplace: Workplace;
   /** Days since posted (or found). */
@@ -93,7 +95,7 @@ export function listFeed(profileId: number, minScore: number): FeedJob[] {
   const rows = db
     .prepare(
       `SELECT j.*, m.score, m.summary, m.reasons, m.gaps, m.dealbreakers, m.found_via, m.run_id, m.prefs AS m_prefs,
-              m.created_at AS found_at, a.status AS app_status,
+              m.created_at AS found_at, a.status AS app_status, a.draft_state,
               (SELECT url FROM listings l WHERE l.job_id = j.id AND l.source = 'linkedin' LIMIT 1) AS linkedin_url
        FROM jobs j
        LEFT JOIN matches m ON m.job_id = j.id AND m.profile_id = ?
@@ -120,6 +122,7 @@ export function listFeed(profileId: number, minScore: number): FeedJob[] {
     gaps: parseJson<string[]>(r.gaps, []),
     dealbreakers: parseJson<string[]>(r.dealbreakers, []),
     applicationStatus: (r.app_status as string) ?? null,
+    draftState: (r.draft_state as string) ?? null,
     pay: parsePay(r.salary as string | null, r.description as string | null),
     workplace: workplaceOf({
       remote: r.remote == null ? null : Boolean(r.remote),

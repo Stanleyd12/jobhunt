@@ -11,6 +11,7 @@ import type { DraftAnswer } from "@/lib/apply/draft";
 import { appliedElsewhere, confirmSent, discardDraft, quickApply, skipJob } from "../actions";
 import { PreviewForm } from "./PreviewForm";
 import { ActionForm } from "@/components/ActionForm";
+import { AutoRefresh } from "@/components/RunStatus";
 import { FitMeter, Monogram, StatusPill } from "@/components/ScoreBadge";
 import { parseJson } from "@/lib/db";
 
@@ -134,15 +135,24 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
   );
 
   if (!app?.draft) {
+    // A draft started from the Jobs page that's still being written, failed, or saved for later (sites we can't fill).
+    const pending = app?.status === "drafted" ? (db.prepare("SELECT draft_state, draft_error FROM applications WHERE profile_id = ? AND job_id = ?").get(profile.id, jobId) as { draft_state: string | null; draft_error: string | null }) : null;
+    const fresh = !app || !!pending;
+    const writing = pending?.draft_state === "queued" || pending?.draft_state === "drafting";
     return (
       <div className="mx-auto max-w-3xl space-y-8">
         {header}
         <div className="card flex flex-wrap items-center gap-3">
-          {quick && !app ? (
+          {writing ? (
+            <p className="text-sm font-medium text-ink">
+              <AutoRefresh active />
+              Writing this draft in the background. It&apos;s ready in about a minute; this page updates on its own.
+            </p>
+          ) : quick && fresh ? (
             <ActionForm action={quickApply} submitLabel="Draft my application" pendingLabel="Reading their form and drafting… (about a minute)" submitClassName="btn-accent" className="-mt-3">
               <input type="hidden" name="jobId" value={jobId} />
             </ActionForm>
-          ) : !app ? (
+          ) : fresh ? (
             <>
               <a href={job.apply_url} target="_blank" rel="noreferrer" className="btn-accent">
                 Open and apply on their site ↗
@@ -165,7 +175,8 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
             See the posting
           </a>
         </div>
-        {!quick && !app && (
+        {pending?.draft_state === "failed" && <p className="text-sm text-tang-dark">The background draft didn&apos;t work: {pending.draft_error}. Try again above.</p>}
+        {!quick && fresh && (
           <p className="text-sm text-muted">This company&apos;s form isn&apos;t one I can fill yet, so open it and press Apply there.</p>
         )}
       </div>

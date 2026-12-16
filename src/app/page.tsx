@@ -3,6 +3,8 @@ import { getProfile } from "@/lib/profile";
 import { listApplications, listFeed, sentToday } from "@/lib/store";
 import { deleteDraft, dismissEmailNews } from "./actions";
 import { emailNews, listApplied } from "@/lib/applied";
+import { DraftButton, draftLine } from "@/components/DraftStatus";
+import { AutoRefresh } from "@/components/RunStatus";
 import { DAILY_CAP, tidySendSessions } from "@/lib/apply";
 import { sessionsNeedingYou } from "@/lib/apply/session";
 import { maybeStartDailyRun } from "@/lib/discovery";
@@ -232,23 +234,23 @@ export default function HomePage() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <h2 className="text-2xl font-semibold">Drafts</h2>
             <Link href="/applied?tab=drafts" className="link text-sm">
-              All drafts
+              All {drafts.length} drafts
             </Link>
           </div>
           <p className="text-sm text-muted">Started but not sent yet.</p>
+          <AutoRefresh active={drafts.some((d) => d.draftState === "queued" || d.draftState === "drafting")} everyMs={5000} />
           <ul className="mt-3 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
-            {drafts.slice(0, 4).map((a) => (
+            {drafts.slice(0, 6).map((a) => (
               <li key={a.id} className="flex flex-wrap items-center gap-4 px-5 py-3">
                 <Monogram name={a.company} />
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">{a.title}</p>
-                  <p className="truncate text-sm text-muted">
-                    {a.company} · started {shortDay(a.createdAt)}
+                  <p className="truncate text-sm text-muted">{a.company}</p>
+                  <p className={`truncate text-sm ${draftLine(a).tone}`}>
+                    {draftLine(a).text} · started {shortDay(a.createdAt)}
                   </p>
                 </div>
-                <Link href={`/apply/${a.jobId}`} className="btn">
-                  Finish
-                </Link>
+                <DraftButton a={a} />
                 <form action={deleteDraft}>
                   <input type="hidden" name="jobId" value={a.jobId} />
                   <button className="btn-ghost text-muted">Delete</button>

@@ -6,7 +6,8 @@ import { applyFilter, DEFAULT_FILTER, filterFromParams, hiddenBy, listFeed, topP
 import { FilterBar } from "@/components/FilterBar";
 import { explainMatch } from "@/lib/strength";
 import { ageLabel, placeLine } from "@/lib/jobfacts";
-import { dismiss, markApplied, setPreferences } from "../actions";
+import { dismiss, markApplied, setPreferences, startDraft, startDrafts } from "../actions";
+import { AutoRefresh } from "@/components/RunStatus";
 import { maybeStartDailyRun } from "@/lib/discovery";
 import { ActionForm } from "@/components/ActionForm";
 import { FitMeter, Monogram, StatusPill } from "@/components/ScoreBadge";
@@ -75,6 +76,9 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
   const hidden = hiddenBy(open, filter);
   const tangled = open.length - jobs.length - hidden.reduce((n, h) => n + h.count, 0);
   const staleCount = open.filter((j) => j.outdated).length;
+  const writing = open.some((j) => j.draftState === "queued" || j.draftState === "drafting");
+  // "Start drafts for all": jobs shown that Quick apply can fill and that aren't drafted yet.
+  const draftable = jobs.filter((j) => !j.applicationStatus && canQuickApply(j.ats)).slice(0, 25);
   const t = profile.data.targets;
   const vague = t.industries_preferred.length === 0 && t.interests.length === 0 && !t.min_salary;
 
@@ -161,6 +165,15 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
         )}
       </div>
 
+      <AutoRefresh active={writing} everyMs={5000} />
+      {draftable.length > 1 && (
+        <form action={startDrafts} className="flex flex-wrap items-center gap-3 text-sm">
+          <input type="hidden" name="jobIds" value={draftable.map((j) => j.id).join(",")} />
+          <button className="btn-ghost">Start drafts for all {draftable.length} shown</button>
+          <span className="text-muted">They&apos;re written in the background and wait in Drafts. Nothing is sent.</span>
+        </form>
+      )}
+
       {jobs.length === 0 ? (
         <div className="card text-sm text-ink-2">
           No jobs match these filters. Try a longer time range or{" "}
@@ -233,18 +246,42 @@ export default async function JobsPage({ searchParams }: PageProps<"/jobs">) {
                 </div>
                 {j.summary && <p className="mt-2 text-sm text-ink-2">{j.summary}</p>}
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {j.applicationStatus === "drafted" ? (
+                  {j.applicationStatus === "drafted" && (j.draftState === "queued" || j.draftState === "drafting") ? (
+                    <span className="chip chip-good">{j.draftState === "drafting" ? "Writing the draft…" : "In line for a draft…"}</span>
+                  ) : j.applicationStatus === "drafted" && j.draftState === "failed" ? (
+                    <Link href={`/apply/${j.id}`} className="btn-ghost text-tang-dark">
+                      Draft didn&apos;t work, open it
+                    </Link>
+                  ) : j.applicationStatus === "drafted" && canQuickApply(j.ats) ? (
                     <Link href={`/apply/${j.id}`} className="btn">
                       Finish application
                     </Link>
-                  ) : !j.applicationStatus && canQuickApply(j.ats) ? (
-                    <Link href={`/apply/${j.id}`} className="btn">
-                      Quick apply
-                    </Link>
-                  ) : !j.applicationStatus ? (
+                  ) : j.applicationStatus === "drafted" ? (
                     <a href={j.applyUrl} target="_blank" rel="noreferrer" className="btn">
                       Apply on their site ↗
                     </a>
+                  ) : !j.applicationStatus && canQuickApply(j.ats) ? (
+                    <>
+                      <Link href={`/apply/${j.id}`} className="btn">
+                        Quick apply
+                      </Link>
+                      <form action={startDraft}>
+                        <input type="hidden" name="jobId" value={j.id} />
+                        <button className="btn-ghost" title="Writes the draft in the background and saves it to Drafts">
+                          Start draft
+                        </button>
+                      </form>
+                    </>
+                  ) : !j.applicationStatus ? (
+                    <>
+                      <a href={j.applyUrl} target="_blank" rel="noreferrer" className="btn">
+                        Apply on their site ↗
+                      </a>
+                      <form action={startDraft}>
+                        <input type="hidden" name="jobId" value={j.id} />
+                        <button className="btn-ghost">Save to drafts</button>
+                      </form>
+                    </>
                   ) : null}
                   {!j.applicationStatus && (
                     <form action={markApplied}>

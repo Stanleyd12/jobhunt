@@ -7,6 +7,8 @@ import { deleteDraft, startPastImport } from "../actions";
 import { emailAccount } from "@/lib/email";
 import { importState, IMPORT_RANGES } from "@/lib/pastapps";
 import { AutoRefresh } from "@/components/RunStatus";
+import { DraftButton, draftLine } from "@/components/DraftStatus";
+import { kickDraftQueue } from "@/lib/apply/queue";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +36,8 @@ export default async function AppliedPage({ searchParams }: PageProps<"/applied"
   const drafts = listApplied(profile.id, "drafts");
   const f = FILTERS.find((x) => x.v === show && x.match);
   const rows = tab === "drafts" ? drafts : show === "email" ? sent.filter((a) => a.fromEmail) : f?.match ? sent.filter(f.match) : sent;
+  kickDraftQueue();
+  const writingDrafts = drafts.some((d) => d.draftState === "queued" || d.draftState === "drafting");
   const imp = importState();
   const running = imp?.status === "running";
   const PHASE = { searching: "Searching your email", reading: "Reading emails", sorting: "Picking out applications", saving: "Saving", done: "Done" };
@@ -48,7 +52,7 @@ export default async function AppliedPage({ searchParams }: PageProps<"/applied"
 
       {/* Bring in applications sent before the app, from email. */}
       <section className="card">
-        <AutoRefresh active={running} />
+        <AutoRefresh active={running || (tab === "drafts" && writingDrafts)} />
         <h2 className="text-lg font-semibold">Find past applications in your email</h2>
         {!emailAccount() ? (
           <p className="mt-1 text-sm text-ink-2">
@@ -127,7 +131,7 @@ export default async function AppliedPage({ searchParams }: PageProps<"/applied"
 
       {rows.length === 0 ? (
         <div className="card text-sm text-ink-2">
-          {tab === "drafts" ? "No drafts. When you start a Quick apply and don't send it, it waits here." : "Nothing here yet."}
+          {tab === "drafts" ? "No drafts. Press Start draft on any job and it's written in the background and waits here." : "Nothing here yet."}
         </div>
       ) : (
         <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
@@ -154,14 +158,14 @@ export default async function AppliedPage({ searchParams }: PageProps<"/applied"
                     {a.stale ? " · no reply in 3 weeks, maybe follow up" : ""}
                   </p>
                 ) : (
-                  <p className="mt-1 text-xs text-muted">Started {shortDay(a.createdAt)}</p>
+                  <p className={`mt-1 text-sm ${draftLine(a).tone}`}>
+                    {draftLine(a).text} · started {shortDay(a.createdAt)}
+                  </p>
                 )}
               </div>
               {tab === "drafts" ? (
                 <div className="flex items-center gap-2">
-                  <Link href={`/apply/${a.jobId}`} className="btn">
-                    Finish
-                  </Link>
+                  <DraftButton a={a} />
                   <form action={deleteDraft}>
                     <input type="hidden" name="jobId" value={a.jobId} />
                     <button className="btn-ghost text-muted">Delete</button>

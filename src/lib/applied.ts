@@ -3,6 +3,7 @@ import { getDb, parseJson } from "./db";
 import { parsePay, workplaceOf, type Pay, type Workplace } from "./jobfacts";
 import { emailLink } from "./email";
 import type { AppStatus } from "./store";
+import { canQuickApply } from "./ats/types";
 
 /** One email about an application: an interview invite, a rejection, "we got your application"... */
 export interface AppEmail {
@@ -72,13 +73,20 @@ export interface AppliedRow {
   stale: boolean;
   /** Found in the person's email (applied before using the app). */
   fromEmail: boolean;
+  /** Drafts: still being written in the background, or failed. */
+  draftState: string | null;
+  draftError: string | null;
+  /** Drafts: the form is read and answers are written. */
+  hasDraft: boolean;
+  /** We can fill in this company's form (Quick apply). */
+  fillable: boolean;
 }
 
 /** Sent applications (or drafts), newest activity first. */
 export function listApplied(profileId: number, which: "sent" | "drafts"): AppliedRow[] {
   const rows = getDb()
     .prepare(
-      `SELECT a.id, a.job_id, a.status, a.channel, a.sent_at, a.created_at, a.updated_at, j.company, j.title, j.location, j.remote,
+      `SELECT a.id, a.job_id, a.status, a.channel, a.draft_state, a.draft_error, a.draft IS NOT NULL AS has_draft, j.ats, a.sent_at, a.created_at, a.updated_at, j.company, j.title, j.location, j.remote,
               j.salary, j.description, m.score,
               (a.status = 'sent' AND a.sent_at < datetime('now', '-21 days')) AS stale,
               (SELECT COUNT(*) FROM application_emails e WHERE e.application_id = a.id AND e.seen = 0) AS unseen,
@@ -112,6 +120,10 @@ export function listApplied(profileId: number, which: "sent" | "drafts"): Applie
     unseen: Number(r.unseen),
     stale: Boolean(r.stale),
     fromEmail: r.channel === "email_import",
+    draftState: (r.draft_state as string) ?? null,
+    draftError: (r.draft_error as string) ?? null,
+    hasDraft: Boolean(r.has_draft),
+    fillable: canQuickApply(String(r.ats)),
   }));
 }
 

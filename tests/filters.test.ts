@@ -4,7 +4,7 @@ import { gmailQuery } from "@/lib/email";
 
 const job = (over: Partial<FeedJob>): FeedJob => ({
   id: 1, company: "A", title: "Engineer", location: null, remote: null, salary: null, ats: "greenhouse", applyUrl: "u", postedAt: null,
-  linkedinUrl: null, score: 70, summary: null, reasons: [], gaps: [], dealbreakers: [], applicationStatus: null, pay: null,
+  linkedinUrl: null, score: 70, summary: null, reasons: [], gaps: [], dealbreakers: [], applicationStatus: null, draftState: null, pay: null,
   workplace: "unknown", age: 1, foundVia: null, foundAt: null, isNew: false, outdated: false, ...over,
 });
 

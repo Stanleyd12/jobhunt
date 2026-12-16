@@ -20,6 +20,7 @@ import { deleteSavedAnswer, updateSavedAnswer } from "@/lib/apply/memory";
 import { checkInbox } from "@/lib/inbox";
 import { markEmailSeen, saveNotes } from "@/lib/applied";
 import { IMPORT_RANGES, startEmailImport } from "@/lib/pastapps";
+import { queueDraft } from "@/lib/apply/queue";
 import { getDb } from "@/lib/db";
 import { emailAccount } from "@/lib/email";
 import { addCompanySource, addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
@@ -360,4 +361,27 @@ export async function startPastImport(form: FormData) {
   if (!hasApiKey()) return;
   startEmailImport(days);
   revalidatePath("/applied");
+}
+
+// ---------- drafts started from the Jobs page ----------
+
+/** "Start draft": write it in the background and keep the person on the Jobs page. */
+export async function startDraft(form: FormData) {
+  const p = getProfile();
+  if (!p || !hasApiKey()) return;
+  queueDraft(p.id, Number(form.get("jobId")));
+  revalidatePath("/", "layout");
+}
+
+/** "Start drafts for these": every job shown that isn't drafted or applied to yet. */
+export async function startDrafts(form: FormData) {
+  const p = getProfile();
+  if (!p || !hasApiKey()) return;
+  const ids = String(form.get("jobIds") ?? "")
+    .split(",")
+    .map(Number)
+    .filter((n) => n > 0)
+    .slice(0, 25);
+  for (const id of ids) queueDraft(p.id, id);
+  revalidatePath("/", "layout");
 }

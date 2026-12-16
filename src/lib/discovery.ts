@@ -15,6 +15,7 @@ import type { AtsJob, AtsKind } from "./ats/types";
 import { emailAccount, lastEmailSync } from "./email";
 import { ageDays } from "./jobfacts";
 import { checkInbox, isCheckingInbox } from "./inbox";
+import { kickDraftQueue } from "./apply/queue";
 
 /** Most postings opened in one run. Keeps a run to roughly 10-15 minutes at LinkedIn's polite pace. */
 const MAX_POSTINGS_PER_RUN = Number(process.env.JOBHUNT_MAX_PER_RUN ?? 40);
@@ -164,6 +165,8 @@ export function startDiscovery(trigger: "resume" | "daily" | "manual", opts: { r
 
 /** Kick off the daily run if the last one finished long enough ago. Safe to call on every page load. */
 export function maybeStartDailyRun() {
+  // Drafts waiting to be written (from "Start draft") pick up again after a restart.
+  kickDraftQueue();
   // Between full searches, check the inbox about once an hour for replies and alerts.
   const mail = lastEmailSync();
   if (emailAccount() && !isCheckingInbox() && !g.__jobhuntRun && (!mail || Date.now() - Date.parse(mail.at) > 3_600_000)) {

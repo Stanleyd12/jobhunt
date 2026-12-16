@@ -213,6 +213,11 @@ const MIGRATIONS: string[] = [
     checked_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `,
+  `
+  -- Drafts started from the Jobs page are written in the background, one at a time.
+  ALTER TABLE applications ADD COLUMN draft_state TEXT;   -- NULL (done) | queued | drafting | failed
+  ALTER TABLE applications ADD COLUMN draft_error TEXT;
+  `,
 ];
 
 function migrate(d: DatabaseSync) {
