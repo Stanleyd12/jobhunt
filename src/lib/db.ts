@@ -1,0 +1,146 @@
+import "server-only";
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * Local SQLite store. One file per install, so every user keeps their own data.
+ * Tables carry profile_id so the same schema can move to a hosted multi-user database.
+ */
+const DB_PATH = process.env.JOBHUNT_DB ?? path.join(process.cwd(), "data", "jobhunt.db");
+
+let db: DatabaseSync | undefined;
+
+export function getDb(): DatabaseSync {
+  if (!db) {
+    fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+    db = new DatabaseSync(DB_PATH);
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    migrate(db);
+  }
+  return db;
+}
+
+const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE profiles (
+    id INTEGER PRIMARY KEY,
+    data TEXT NOT NULL,              -- JSON, see Profile in profile.ts
+    resume_filename TEXT,
+    resume_mime TEXT,
+    resume_blob BLOB,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- Where jobs come from and how to query them (a LinkedIn search, a company board, a subreddit later).
+  CREATE TABLE sources (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,              -- linkedin_search | linkedin_alert | ats_board | reddit | hn ...
+    label TEXT NOT NULL,
+    config TEXT NOT NULL,            -- JSON
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- A raw post as found on a source. Can be a formal job ad or an open-ended post.
+  CREATE TABLE listings (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,            -- linkedin | manual | reddit | ...
+    source_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'job',-- job | post
+    url TEXT NOT NULL,
+    title TEXT,
+    company TEXT,
+    location TEXT,
+    posted_at TEXT,
+    raw TEXT,                        -- JSON
+    job_id INTEGER REFERENCES jobs(id),
+    resolve_status TEXT NOT NULL DEFAULT 'pending', -- pending | resolved | not_found | easy_apply_only
+    scam_score REAL,                 -- for open-ended posts, later
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (source, source_id)
+  );
+
+  -- The original posting on the company's own site or ATS. This is where we apply.
+  CREATE TABLE jobs (
+    id INTEGER PRIMARY KEY,
+    ats TEXT NOT NULL,               -- greenhouse | lever | ashby | workable | smartrecruiters | workday | other
+    ats_board TEXT,
+    ats_job_id TEXT,
+    company TEXT NOT NULL,
+    title TEXT NOT NULL,
+    location TEXT,
+    remote INTEGER,
+    salary TEXT,
+    description TEXT,
+    apply_url TEXT NOT NULL,
+    posted_at TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (apply_url)
+  );
+
+  CREATE TABLE matches (
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    score INTEGER NOT NULL,
+    summary TEXT,
+    reasons TEXT,                    -- JSON string[]
+    gaps TEXT,                       -- JSON string[]
+    dealbreakers TEXT,               -- JSON string[]
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (job_id, profile_id)
+  );
+
+  CREATE TABLE applications (
+    id INTEGER PRIMARY KEY,
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    channel TEXT NOT NULL DEFAULT 'ats_form', -- ats_form | email_poster | dm_poster (later)
+    status TEXT NOT NULL DEFAULT 'drafted',   -- drafted | sent | viewed | interview | offer | rejected | ghosted | withdrawn
+    draft TEXT,                      -- JSON: answers to the real form fields
+    snapshot TEXT,                   -- JSON: exactly what was sent
+    sent_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (profile_id, job_id)
+  );
+
+  CREATE TABLE application_events (
+    id INTEGER PRIMARY KEY,
+    application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    note TEXT,
+    at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  `,
+];
+
+function migrate(d: DatabaseSync) {
+  d.exec("CREATE TABLE IF NOT EXISTS _migrations (version INTEGER PRIMARY KEY)");
+  const row = d.prepare("SELECT MAX(version) AS v FROM _migrations").get() as { v: number | null };
+  const current = row.v ?? 0;
+  for (let i = current; i < MIGRATIONS.length; i++) {
+    d.exec("BEGIN");
+    try {
+      d.exec(MIGRATIONS[i]);
+      d.prepare("INSERT INTO _migrations (version) VALUES (?)").run(i + 1);
+      d.exec("COMMIT");
+    } catch (e) {
+      d.exec("ROLLBACK");
+      throw e;
+    }
+  }
+}
+
+export function parseJson<T>(value: unknown, fallback: T): T {
+  if (typeof value !== "string" || !value) return fallback;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}

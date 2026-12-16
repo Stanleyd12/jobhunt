@@ -1,0 +1,181 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { getProfile, parseResume, saveProfile, type Profile } from "@/lib/profile";
+import { addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
+import { ingestCompanyUrl, ingestLinkedInIds, rescoreAll, runLinkedInSearch, type RunReport } from "@/lib/pipeline";
+import { linkedInJobIdFromUrl, parseAlertEmail } from "@/lib/sources/linkedin";
+import { hasApiKey } from "@/lib/claude";
+
+// This app runs locally for one person, so there is no auth layer in v1.
+// Before hosting it for others, every action here must check the signed-in user.
+
+export type ActionState = { ok: boolean; message: string } | null;
+
+const lines = (v: FormDataEntryValue | null) =>
+  String(v ?? "")
+    .split(/[\n,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+function describe(r: RunReport): string {
+  const parts = [
+    `${r.found} found`,
+    `${r.new} new`,
+    `${r.resolved} on company sites`,
+    `${r.notFound} not found off LinkedIn`,
+    `${r.scored} scored`,
+  ];
+  const err = r.errors.length ? ` ${r.errors.length} problem(s): ${r.errors.slice(0, 3).join("; ")}` : "";
+  return parts.join(", ") + "." + err;
+}
+
+export async function uploadResume(_: ActionState, form: FormData): Promise<ActionState> {
+  if (!hasApiKey()) return { ok: false, message: "Add ANTHROPIC_API_KEY to your .env file first (see README)." };
+  const file = form.get("resume");
+  if (!(file instanceof File) || file.size === 0) return { ok: false, message: "Choose a resume file." };
+  if (file.size > 10 * 1024 * 1024) return { ok: false, message: "That file is over 10 MB." };
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const resume = { name: file.name, type: file.type, bytes };
+  try {
+    const parsed = await parseResume(resume);
+    const existing = getProfile();
+    // Re-uploading keeps the preferences the user already edited.
+    const data: Profile = existing ? { ...parsed, targets: existing.data.targets } : parsed;
+    saveProfile(data, resume);
+  } catch (e) {
+    return { ok: false, message: `Couldn't read the resume: ${(e as Error).message}` };
+  }
+  revalidatePath("/", "layout");
+  return { ok: true, message: "Resume read. Check the profile below and fix anything that's off." };
+}
+
+export async function updateProfile(_: ActionState, form: FormData): Promise<ActionState> {
+  const existing = getProfile();
+  if (!existing) return { ok: false, message: "Upload a resume first." };
+  const p = existing.data;
+  const remote = String(form.get("remote") ?? p.targets.remote) as Profile["targets"]["remote"];
+  const next: Profile = {
+    ...p,
+    name: String(form.get("name") ?? p.name),
+    email: String(form.get("email") ?? p.email),
+    phone: String(form.get("phone") ?? p.phone),
+    location: String(form.get("location") ?? p.location),
+    headline: String(form.get("headline") ?? p.headline),
+    summary: String(form.get("summary") ?? p.summary),
+    skills: lines(form.get("skills")),
+    targets: {
+      ...p.targets,
+      roles: lines(form.get("roles")),
+      seniority: String(form.get("seniority") ?? p.targets.seniority),
+      locations: lines(form.get("locations")),
+      remote,
+      min_salary: Number(form.get("min_salary") || 0),
+      industries_preferred: lines(form.get("industries_preferred")),
+      industries_avoid: lines(form.get("industries_avoid")),
+      interests: lines(form.get("interests")),
+      must_haves: lines(form.get("must_haves")),
+      deal_breakers: lines(form.get("deal_breakers")),
+      work_authorization: String(form.get("work_authorization") ?? ""),
+    },
+  };
+  saveProfile(next);
+  revalidatePath("/", "layout");
+  return { ok: true, message: "Saved. Use “Rescore all jobs” on the Jobs page if you changed your targets." };
+}
+
+export async function addSearch(_: ActionState, form: FormData): Promise<ActionState> {
+  const keywords = String(form.get("keywords") ?? "").trim();
+  if (!keywords) return { ok: false, message: "Enter a job title or keywords." };
+  addLinkedInSearch({
+    keywords,
+    location: String(form.get("location") ?? "").trim(),
+    workplace: String(form.get("workplace") ?? ""),
+    maxPages: 3,
+  });
+  revalidatePath("/sources");
+  return { ok: true, message: "Search saved." };
+}
+
+export async function removeSource(form: FormData) {
+  deleteSource(Number(form.get("id")));
+  revalidatePath("/sources");
+}
+
+export async function runSources(_: ActionState, form: FormData): Promise<ActionState> {
+  if (!getProfile()) return { ok: false, message: "Upload your resume first so jobs can be scored." };
+  const only = form.get("id") ? Number(form.get("id")) : null;
+  const sources = listSources().filter((s) => s.kind === "linkedin_search" && s.enabled && (only == null || s.id === only));
+  if (!sources.length) return { ok: false, message: "Add a LinkedIn search first." };
+  const total: RunReport = { found: 0, new: 0, resolved: 0, notFound: 0, scored: 0, errors: [] };
+  for (const s of sources) {
+    const r = await runLinkedInSearch(s.config);
+    markSourceRun(s.id);
+    total.found += r.found;
+    total.new += r.new;
+    total.resolved += r.resolved;
+    total.notFound += r.notFound;
+    total.scored += r.scored;
+    total.errors.push(...r.errors);
+  }
+  revalidatePath("/", "layout");
+  return { ok: total.errors.length === 0, message: describe(total) };
+}
+
+export async function importAlertEmail(_: ActionState, form: FormData): Promise<ActionState> {
+  if (!getProfile()) return { ok: false, message: "Upload your resume first so jobs can be scored." };
+  let text = String(form.get("email") ?? "");
+  const file = form.get("file");
+  if (file instanceof File && file.size > 0) text += "\n" + (await file.text());
+  const ids = parseAlertEmail(text);
+  if (!ids.length) return { ok: false, message: "No LinkedIn job links found in that email." };
+  const r = await ingestLinkedInIds(ids.slice(0, 50));
+  revalidatePath("/", "layout");
+  return { ok: r.errors.length === 0, message: describe(r) };
+}
+
+export async function addByLink(_: ActionState, form: FormData): Promise<ActionState> {
+  if (!getProfile()) return { ok: false, message: "Upload your resume first so jobs can be scored." };
+  const url = String(form.get("url") ?? "").trim();
+  if (!/^https?:\/\//.test(url)) return { ok: false, message: "Paste a full link starting with https://" };
+  const liId = linkedInJobIdFromUrl(url);
+  const r = liId
+    ? await ingestLinkedInIds([liId])
+    : await ingestCompanyUrl(url, {
+        title: String(form.get("title") ?? "").trim() || undefined,
+        company: String(form.get("company") ?? "").trim() || undefined,
+      });
+  revalidatePath("/", "layout");
+  return { ok: r.errors.length === 0, message: describe(r) };
+}
+
+export async function rescore(_: ActionState, form: FormData): Promise<ActionState> {
+  const r = await rescoreAll(form.get("force") === "1");
+  revalidatePath("/jobs");
+  return { ok: r.errors.length === 0, message: `${r.scored} job(s) scored.` + (r.errors.length ? ` ${r.errors[0]}` : "") };
+}
+
+export async function dismiss(form: FormData) {
+  const p = getProfile();
+  if (!p) return;
+  dismissJob(p.id, Number(form.get("jobId")));
+  revalidatePath("/jobs");
+}
+
+export async function setStatus(form: FormData) {
+  const p = getProfile();
+  if (!p) return;
+  const status = String(form.get("status")) as AppStatus;
+  if (!STATUSES.includes(status)) return;
+  setApplicationStatus(p.id, Number(form.get("jobId")), status, String(form.get("note") ?? "") || undefined);
+  revalidatePath("/", "layout");
+}
+
+export async function markApplied(form: FormData) {
+  const p = getProfile();
+  if (!p) return;
+  setApplicationStatus(p.id, Number(form.get("jobId")), "sent", "Applied outside the app");
+  revalidatePath("/", "layout");
+  if (form.get("redirect")) redirect("/");
+}
