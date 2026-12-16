@@ -25,7 +25,9 @@ export interface FormSnapshot {
 /** Where the application form lives for each ATS. */
 export function formUrl(job: { ats: string; ats_board: string | null; ats_job_id: string | null; apply_url: string }): string {
   if (job.ats === "greenhouse" && job.ats_board && job.ats_job_id) {
-    return `https://job-boards.greenhouse.io/${job.ats_board}/jobs/${job.ats_job_id}`;
+    // The embed URL always serves the form itself. The public job page can redirect to the company's own
+    // careers site, where the form sits in an iframe we can't read from the top page.
+    return `https://boards.greenhouse.io/embed/job_app?for=${encodeURIComponent(job.ats_board)}&token=${encodeURIComponent(job.ats_job_id)}`;
   }
   if (job.ats === "lever" && job.ats_board && job.ats_job_id) {
     return `https://jobs.lever.co/${job.ats_board}/${job.ats_job_id}/apply`;
@@ -122,6 +124,8 @@ export function extractFormInPage(): Omit<FormSnapshot, "url"> {
     if (["hidden", "submit", "button", "reset", "image", "search"].includes(type)) continue;
     if (!visible(el)) continue;
     if (el.closest("[aria-hidden='true']") && type !== "file") continue;
+    // Custom dropdowns (react-select and friends) add helper inputs with no id or name; the real control has a role.
+    if (type !== "file" && !el.id && !el.getAttribute("name") && el.getAttribute("role") !== "combobox") continue;
 
     if (type === "radio" || type === "checkbox") {
       const name = el.getAttribute("name") ?? "";
@@ -143,7 +147,16 @@ export function extractFormInPage(): Omit<FormSnapshot, "url"> {
       }
     }
 
-    const label = labelFor(el);
+    let label = labelFor(el);
+    if (type === "file" && (!label || /^(attach|upload|choose file|browse|drop|enter manually)/i.test(label))) {
+      // Greenhouse labels both file buttons "Attach"; the id or name says which document it wants.
+      const key = `${el.id} ${el.getAttribute("name") ?? ""}`.toLowerCase();
+      label = /cover/.test(key)
+        ? "Cover letter"
+        : /resume|cv/.test(key)
+          ? "Resume/CV"
+          : clean(el.closest("[class*='field'], fieldset, .application-question")?.querySelector("label, legend")?.textContent) || "Attachment";
+    }
     const field: FormField = {
       selector: selectorFor(el),
       label,
@@ -197,5 +210,24 @@ export async function readForm(page: Page, url: string): Promise<FormSnapshot> {
     }
   }
   const snap = await page.evaluate(extractFormInPage);
+  await readComboboxOptions(page, snap.fields);
   return { url: page.url(), ...snap };
+}
+
+/** Custom dropdowns only render their choices when opened, so open each one, read the choices and close it. */
+async function readComboboxOptions(page: Page, fields: FormField[]) {
+  for (const f of fields) {
+    if (f.type !== "combobox" || f.options?.length) continue;
+    try {
+      const box = page.locator(f.selector).first();
+      await box.click({ timeout: 3000 });
+      await page.waitForTimeout(300);
+      const opts = await page.locator("[role='option']:visible").allTextContents();
+      const clean = [...new Set(opts.map((o) => o.replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 200);
+      if (clean.length) f.options = clean;
+      await page.keyboard.press("Escape");
+    } catch {
+      // Leave it without options; the draft will treat it as free text.
+    }
+  }
 }

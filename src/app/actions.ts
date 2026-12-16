@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { getProfile, parseResume, saveProfile, type Profile } from "@/lib/profile";
+import { getProfile, parseResume, refineTargets, saveProfile, type Profile } from "@/lib/profile";
 import { addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
 import { ingestCompanyUrl, ingestLinkedInIds, rescoreAll, runLinkedInSearch, type RunReport } from "@/lib/pipeline";
 import { linkedInJobIdFromUrl, parseAlertEmail } from "@/lib/sources/linkedin";
@@ -25,7 +25,8 @@ function describe(r: RunReport): string {
     `${r.found} found`,
     `${r.new} new`,
     `${r.resolved} on company sites`,
-    `${r.notFound} not found off LinkedIn`,
+    `${r.viaLinkedIn} to apply via LinkedIn's link`,
+    `${r.notFound} Easy Apply only (skipped)`,
     `${r.scored} scored`,
   ];
   const err = r.errors.length ? ` ${r.errors.length} problem(s): ${r.errors.slice(0, 3).join("; ")}` : "";
@@ -94,6 +95,24 @@ export async function updateProfile(_: ActionState, form: FormData): Promise<Act
   };
 }
 
+/** "Tell us what you want" in plain words: update targets without re-uploading the resume, then search again. */
+export async function setPreferences(_: ActionState, form: FormData): Promise<ActionState> {
+  if (!hasApiKey()) return { ok: false, message: "Add ANTHROPIC_API_KEY to your .env file first (see README)." };
+  const existing = getProfile();
+  if (!existing) return { ok: false, message: "Upload a resume first." };
+  const wants = String(form.get("wants") ?? "").trim();
+  if (wants.length < 10) return { ok: false, message: "Write a sentence or two about what you want." };
+  try {
+    const targets = await refineTargets(existing.data, wants);
+    saveProfile({ ...existing.data, targets });
+  } catch (e) {
+    return { ok: false, message: `Couldn't update your targets: ${(e as Error).message}` };
+  }
+  startDiscovery("manual", { replan: true });
+  revalidatePath("/", "layout");
+  return { ok: true, message: "Got it. New searches are running from what you said; jobs show up below as they're scored." };
+}
+
 export async function addSearch(_: ActionState, form: FormData): Promise<ActionState> {
   const keywords = String(form.get("keywords") ?? "").trim();
   if (!keywords) return { ok: false, message: "Enter a job title or keywords." };
@@ -124,7 +143,7 @@ export async function runSources(_: ActionState, form: FormData): Promise<Action
   const only = form.get("id") ? Number(form.get("id")) : null;
   const sources = listSources().filter((s) => s.kind === "linkedin_search" && s.enabled && (only == null || s.id === only));
   if (!sources.length) return { ok: false, message: "Add a LinkedIn search first." };
-  const total: RunReport = { found: 0, new: 0, resolved: 0, notFound: 0, scored: 0, errors: [] };
+  const total: RunReport = { found: 0, new: 0, resolved: 0, notFound: 0, viaLinkedIn: 0, scored: 0, errors: [] };
   for (const s of sources) {
     const r = await runLinkedInSearch(s.config);
     markSourceRun(s.id);
@@ -132,6 +151,7 @@ export async function runSources(_: ActionState, form: FormData): Promise<Action
     total.new += r.new;
     total.resolved += r.resolved;
     total.notFound += r.notFound;
+    total.viaLinkedIn += r.viaLinkedIn;
     total.scored += r.scored;
     total.errors.push(...r.errors);
   }

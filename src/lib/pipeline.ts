@@ -6,18 +6,22 @@ import { resolveToCompanySite, type BoardCache } from "./ats/resolve";
 import { detectAts } from "./ats/detect";
 import { fetchAtsJob } from "./ats/boards";
 import type { AtsJob } from "./ats/types";
-import { fetchPosting, runSearch, type LinkedInSearch } from "./sources/linkedin";
+import { fetchPosting, runSearch, type LinkedInCard, type LinkedInSearch } from "./sources/linkedin";
+import { ThrottledError } from "./http";
 
 export interface RunReport {
   found: number;
   new: number;
   resolved: number;
   notFound: number;
+  /** Company-site jobs we can't fill automatically; applied to through LinkedIn's link. */
+  viaLinkedIn: number;
   scored: number;
+  throttled?: boolean;
   errors: string[];
 }
 
-const emptyReport = (): RunReport => ({ found: 0, new: 0, resolved: 0, notFound: 0, scored: 0, errors: [] });
+const emptyReport = (): RunReport => ({ found: 0, new: 0, resolved: 0, notFound: 0, viaLinkedIn: 0, scored: 0, errors: [] });
 
 function upsertJob(j: AtsJob): number {
   const db = getDb();
@@ -70,25 +74,54 @@ async function scoreIfNeeded(jobId: number, report: RunReport) {
   }
 }
 
-/** Store one LinkedIn listing, find it on the company site, and score it. Skips ids seen before. */
-async function ingestLinkedIn(jobId: string, report: RunReport, cache: BoardCache) {
+/**
+ * Store one LinkedIn listing, find it on the company's site, and score it. Skips ids seen before.
+ *
+ * To keep LinkedIn requests low, a listing from search results is first looked up on the public ATS
+ * boards using only its title and company. LinkedIn's own posting page is opened only when that fails.
+ * Listings that apply on the company's site but aren't on a board we can read are kept as
+ * "apply via LinkedIn" jobs, so the user still sees them.
+ */
+async function ingestLinkedIn(jobId: string, report: RunReport, cache: BoardCache, card?: LinkedInCard) {
   const db = getDb();
   const seen = db.prepare("SELECT id FROM listings WHERE source = 'linkedin' AND source_id = ?").get(jobId);
   if (seen) return;
   report.new++;
+
+  const insertListing = (p: { url: string; title: string; company: string; location: string | null; postedAt: string | null }, raw: unknown, status: string, jobRowId: number | null) =>
+    db
+      .prepare(
+        `INSERT INTO listings (source, source_id, kind, url, title, company, location, posted_at, raw, resolve_status, job_id)
+         VALUES ('linkedin', ?, 'job', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(jobId, p.url, p.title, p.company, p.location, p.postedAt, JSON.stringify(raw), status, jobRowId);
+
+  // 1. Board lookup from the search card alone: no LinkedIn request.
+  if (card) {
+    const res = await resolveToCompanySite(
+      { title: card.title, company: card.company, location: card.location, externalApplyUrl: null, description: null },
+      cache,
+    );
+    if (res.status === "resolved") {
+      let job = res.job;
+      if (!job.description) {
+        const posting = await fetchPosting(jobId).catch(() => null);
+        job = { ...job, description: posting?.description ?? null };
+      }
+      const id = upsertJob(job);
+      insertListing(card, card, "resolved", id);
+      report.resolved++;
+      await scoreIfNeeded(id, report);
+      return;
+    }
+  }
+
+  // 2. Open the LinkedIn posting for its description and how it applies.
   const posting = await fetchPosting(jobId);
   if (!posting || !posting.title) {
     report.errors.push(`LinkedIn job ${jobId}: couldn't read the posting`);
     return;
   }
-  const listing = db
-    .prepare(
-      `INSERT INTO listings (source, source_id, kind, url, title, company, location, posted_at, raw)
-       VALUES ('linkedin', ?, 'job', ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(jobId, posting.url, posting.title, posting.company, posting.location, posting.postedAt, JSON.stringify(posting));
-  const listingId = Number(listing.lastInsertRowid);
-
   const res = await resolveToCompanySite(
     {
       title: posting.title,
@@ -99,19 +132,34 @@ async function ingestLinkedIn(jobId: string, report: RunReport, cache: BoardCach
     },
     cache,
   );
-  if (res.status === "not_found") {
-    db.prepare("UPDATE listings SET resolve_status = ? WHERE id = ?").run(
-      posting.externalApplyUrl ? "not_found" : "easy_apply_only",
-      listingId,
-    );
+  if (res.status === "resolved") {
+    const id = upsertJob({ ...res.job, description: res.job.description ?? posting.description });
+    insertListing(posting, posting, "resolved", id);
+    report.resolved++;
+    await scoreIfNeeded(id, report);
+    return;
+  }
+  if (posting.applyType === "easy_apply") {
+    insertListing(posting, posting, "easy_apply_only", null);
     report.notFound++;
     return;
   }
-  // Keep the richer LinkedIn description if the ATS didn't give one.
-  const job = { ...res.job, description: res.job.description ?? posting.description };
-  const id = upsertJob(job);
-  db.prepare("UPDATE listings SET resolve_status = 'resolved', job_id = ? WHERE id = ?").run(id, listingId);
-  report.resolved++;
+  // Applies on the company's site, but not one we can read or fill: keep it, apply through LinkedIn's link.
+  const id = upsertJob({
+    ats: "linkedin",
+    board: null,
+    jobId,
+    company: posting.company,
+    title: posting.title,
+    location: posting.location,
+    remote: posting.location ? /remote/i.test(posting.location) : null,
+    salary: null,
+    description: posting.description,
+    applyUrl: posting.url,
+    postedAt: card?.postedAt ?? null,
+  });
+  insertListing(posting, posting, "linkedin_only", id);
+  report.viaLinkedIn++;
   await scoreIfNeeded(id, report);
 }
 
@@ -123,8 +171,12 @@ export async function runLinkedInSearch(search: LinkedInSearch): Promise<RunRepo
     report.found = cards.length;
     for (const c of cards) {
       try {
-        await ingestLinkedIn(c.jobId, report, cache);
+        await ingestLinkedIn(c.jobId, report, cache, c);
       } catch (e) {
+        if (e instanceof ThrottledError) {
+          report.throttled = true;
+          break;
+        }
         report.errors.push(`${c.title} at ${c.company}: ${(e as Error).message}`);
       }
     }
@@ -134,14 +186,19 @@ export async function runLinkedInSearch(search: LinkedInSearch): Promise<RunRepo
   return report;
 }
 
-export async function ingestLinkedInIds(ids: string[]): Promise<RunReport> {
+export async function ingestLinkedInIds(ids: string[], cards: LinkedInCard[] = [], cache: BoardCache = new Map()): Promise<RunReport> {
   const report = emptyReport();
   report.found = ids.length;
-  const cache: BoardCache = new Map();
+  const byId = new Map(cards.map((c) => [c.jobId, c]));
   for (const id of ids) {
     try {
-      await ingestLinkedIn(id, report, cache);
+      await ingestLinkedIn(id, report, cache, byId.get(id));
     } catch (e) {
+      if (e instanceof ThrottledError) {
+        report.throttled = true;
+        report.errors.push("LinkedIn asked us to slow down, so this run stopped early. The rest are picked up next run.");
+        break;
+      }
       report.errors.push(`LinkedIn job ${id}: ${(e as Error).message}`);
     }
   }

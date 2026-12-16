@@ -1,4 +1,4 @@
-export type AtsKind = "greenhouse" | "lever" | "ashby" | "workable" | "smartrecruiters" | "workday" | "other";
+export type AtsKind = "greenhouse" | "lever" | "ashby" | "workable" | "smartrecruiters" | "workday" | "other" | "linkedin";
 
 /** A posting on the company's own careers site or ATS, normalised across vendors. */
 export interface AtsJob {

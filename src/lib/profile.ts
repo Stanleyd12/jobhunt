@@ -122,3 +122,29 @@ export function getResumeFile(profileId: number): { name: string; type: string; 
   if (!row?.resume_blob) return null;
   return { name: row.resume_filename, type: row.resume_mime, bytes: Buffer.from(row.resume_blob) };
 }
+
+const REFINE_SYSTEM = `You update a job seeker's search targets from what they say they want, in their own words.
+Follow their words closely: industries and interests they mention go in industries_preferred / interests,
+industries they want to leave go in industries_avoid, places they exclude go in deal_breakers, a salary floor goes
+in min_salary (a yearly number in USD), and roles must use their real skills in the industries they want.
+Keep any current target their words don't change.`;
+
+/** Rewrite targets from a short "what I want" note, without re-reading the resume. */
+export async function refineTargets(profile: Profile, wants: string): Promise<Profile["targets"]> {
+  const background = {
+    headline: profile.headline,
+    summary: profile.summary,
+    skills: profile.skills,
+    current_targets: profile.targets,
+  };
+  return structured(ProfileSchema.shape.targets, {
+    system: REFINE_SYSTEM,
+    content: [
+      {
+        type: "text",
+        text: `<profile>\n${JSON.stringify(background, null, 2)}\n</profile>\n<what_they_want>\n${wants.trim()}\n</what_they_want>`,
+      },
+    ],
+    effort: "medium",
+  });
+}

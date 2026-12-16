@@ -5,6 +5,8 @@ import { planSearches, screenCards } from "./plan";
 import { ingestLinkedInIds } from "./pipeline";
 import { listSources, markSourceRun } from "./store";
 import { runSearch } from "./sources/linkedin";
+import { ThrottledError } from "./http";
+import type { BoardCache } from "./ats/resolve";
 
 /** Most postings opened in one run. Keeps a run to roughly 10-15 minutes at LinkedIn's polite pace. */
 const MAX_POSTINGS_PER_RUN = Number(process.env.JOBHUNT_MAX_PER_RUN ?? 40);
@@ -17,7 +19,10 @@ export interface RunProgress {
   listingsSeen: number;
   opened: number;
   onCompanySites: number;
+  viaLinkedIn: number;
+  easyApplyOnly: number;
   scored: number;
+  throttled: boolean;
   errors: string[];
 }
 
@@ -53,7 +58,10 @@ const emptyProgress = (): RunProgress => ({
   listingsSeen: 0,
   opened: 0,
   onCompanySites: 0,
+  viaLinkedIn: 0,
+  easyApplyOnly: 0,
   scored: 0,
+  throttled: false,
   errors: [],
 });
 
@@ -141,6 +149,11 @@ async function discover(runId: number, replan: boolean) {
         for (const c of await runSearch({ ...s.config, maxPages: Math.min(s.config.maxPages ?? 2, 2) })) cards.set(c.jobId, c);
         markSourceRun(s.id);
       } catch (e) {
+        if (e instanceof ThrottledError) {
+          p.throttled = true;
+          p.searchesDone++;
+          break;
+        }
         p.errors.push(`${s.label}: ${(e as Error).message}`);
       }
       p.searchesDone++;
@@ -157,16 +170,21 @@ async function discover(runId: number, replan: boolean) {
 
     // 3. Open each, find it on the company's site, score it.
     const toOpen = worth.slice(0, MAX_POSTINGS_PER_RUN);
+    const cache: BoardCache = new Map();
     for (const c of toOpen) {
+      if (p.throttled) break;
       p.step = `Checking ${c.title} at ${c.company} (${p.opened + 1} of ${toOpen.length})`;
       save();
-      const r = await ingestLinkedInIds([c.jobId]);
+      const r = await ingestLinkedInIds([c.jobId], [c], cache);
       p.opened++;
       p.onCompanySites += r.resolved;
+      p.viaLinkedIn += r.viaLinkedIn;
+      p.easyApplyOnly += r.notFound;
       p.scored += r.scored;
-      p.errors.push(...r.errors);
+      if (r.throttled) p.throttled = true;
+      p.errors.push(...r.errors.filter((e) => !e.startsWith("LinkedIn asked us")));
     }
-    p.step = "Done";
+    p.step = p.throttled ? "Paused: LinkedIn asked us to slow down. The rest are picked up next run." : "Done";
     save("done");
   } catch (e) {
     p.step = "Stopped";

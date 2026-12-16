@@ -41,11 +41,30 @@ export function titleSimilarity(a: string, b: string): number {
   return inter / (A.size + B.size - inter);
 }
 
-function locationCompatible(a: string | null, b: string | null): boolean {
+const PLACE_ALIASES: [RegExp, string][] = [
+  [/\b(sf|san francisco|bay area)\b/g, " sanfrancisco "],
+  [/\b(nyc|new york city|new york|ny)\b/g, " newyork "],
+  [/\b(la|los angeles)\b/g, " losangeles "],
+  [/\b(dc|washington,? d\.?c\.?)\b/g, " washingtondc "],
+  [/\b(chi|chicago)\b/g, " chicago "],
+  [/\b(sea|seattle)\b/g, " seattle "],
+  [/\b(atl|atlanta)\b/g, " atlanta "],
+];
+const GENERIC_PLACE = new Set(["united", "states", "usa", "us", "area", "metropolitan", "greater", "hybrid", "onsite", "office"]);
+
+function placeWords(s: string): string[] {
+  let t = ` ${s.toLowerCase()} `;
+  for (const [re, canon] of PLACE_ALIASES) t = t.replace(re, canon);
+  return t.split(/[^a-z]+/).filter((w) => w.length > 2 && !GENERIC_PLACE.has(w));
+}
+
+export function locationCompatible(a: string | null, b: string | null): boolean {
   if (!a || !b) return true;
   if (/remote/i.test(a) || /remote/i.test(b)) return true;
-  const ta = a.toLowerCase().split(/[\s,]+/);
-  return ta.some((w) => w.length > 2 && b.toLowerCase().includes(w));
+  const wa = placeWords(a);
+  const wb = new Set(placeWords(b));
+  if (!wa.length || !wb.size) return true;
+  return wa.some((w) => wb.has(w));
 }
 
 export function bestMatch(listing: ListingLike, jobs: AtsJob[]): AtsJob | null {

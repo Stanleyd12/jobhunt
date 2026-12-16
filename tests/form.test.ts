@@ -12,7 +12,9 @@ const html = fs.readFileSync(path.join(__dirname, "fixtures", "lever-apply.html"
 describe("formUrl", () => {
   it("points at each ATS's application page", () => {
     expect(formUrl({ ats: "lever", ats_board: "soundco", ats_job_id: "abc", apply_url: "x" })).toBe("https://jobs.lever.co/soundco/abc/apply");
-    expect(formUrl({ ats: "greenhouse", ats_board: "soundco", ats_job_id: "7", apply_url: "x" })).toBe("https://job-boards.greenhouse.io/soundco/jobs/7");
+    expect(formUrl({ ats: "greenhouse", ats_board: "soundco", ats_job_id: "7", apply_url: "x" })).toBe(
+      "https://boards.greenhouse.io/embed/job_app?for=soundco&token=7",
+    );
     expect(formUrl({ ats: "other", ats_board: null, ats_job_id: null, apply_url: "https://co.com/jobs/1" })).toBe("https://co.com/jobs/1");
   });
 });
@@ -49,6 +51,26 @@ describe.skipIf(!exe)("reading and filling a real form", () => {
     expect(byLabel["Gender (voluntary)"].options).toContain("Decline to self-identify");
     expect(snap.hasCaptcha).toBe(false);
     expect(snap.needsAccount).toBe(false);
+  });
+
+  it("handles Greenhouse-style file buttons and custom dropdowns", async () => {
+    await page.setContent(`<form>
+      <div class="field"><label>Resume/CV ✱</label><button type="button">Attach</button>
+        <input type="file" id="resume" aria-label="Attach" style="display:none" required></div>
+      <div class="field"><label>Cover Letter</label><button type="button">Attach</button>
+        <input type="file" id="cover_letter" aria-label="Attach" style="display:none"></div>
+      <div class="field"><label for="question_1">Do you need sponsorship? ✱</label>
+        <div class="select__control"><input id="question_1" role="combobox" aria-expanded="false">
+        <input aria-hidden="false" tabindex="-1" style="width:10px;height:10px"></div></div>
+      <label for="first_name">First Name</label><input id="first_name">
+    </form>`);
+    const snap = await page.evaluate(extractFormInPage);
+    expect(snap.fields.map((f) => [f.label, f.type])).toEqual([
+      ["Resume/CV", "file"],
+      ["Cover letter", "file"],
+      ["Do you need sponsorship?", "combobox"],
+      ["First Name", "text"],
+    ]);
   });
 
   it("fills the approved answers and submits", async () => {

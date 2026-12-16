@@ -32,8 +32,10 @@ export interface LinkedInCard {
 
 export interface LinkedInPosting extends LinkedInCard {
   description: string | null;
-  /** The "Apply on company website" target, or null for Easy Apply-only listings. */
+  /** The "Apply on company website" target when LinkedIn exposes it (it usually doesn't to logged-out visitors). */
   externalApplyUrl: string | null;
+  /** offsite = applies on the company's site; easy_apply = LinkedIn's own form only. */
+  applyType: "offsite" | "easy_apply" | "unknown";
   criteria: Record<string, string>;
 }
 
@@ -98,8 +100,15 @@ export function parsePostingHtml(jobId: string, html: string): LinkedInPosting {
     url: `https://www.linkedin.com/jobs/view/${jobId}`,
     description: descEl.text().replace(/\n{3,}/g, "\n\n").trim() || null,
     externalApplyUrl: extractExternalApplyUrl(html),
+    applyType: detectApplyType(html),
     criteria,
   };
+}
+
+export function detectApplyType(html: string): LinkedInPosting["applyType"] {
+  if (/apply-link-offsite|offsite-apply-icon|id="applyUrl"/i.test(html)) return "offsite";
+  if (/apply-link-onsite|apply-link-simple|easy-apply|onsite-apply/i.test(html)) return "easy_apply";
+  return "unknown";
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { companySlugs, detectAts } from "@/lib/ats/detect";
-import { bestMatch, sameCompany, titleSimilarity } from "@/lib/ats/resolve";
+import { bestMatch, locationCompatible, sameCompany, titleSimilarity } from "@/lib/ats/resolve";
 import { htmlToText } from "@/lib/ats/boards";
 import type { AtsJob } from "@/lib/ats/types";
 
@@ -59,6 +59,15 @@ describe("title matching", () => {
     const listing = { title: "Audio DSP Engineer", company: "X", location: "Miami, FL", externalApplyUrl: null, description: null };
     expect(bestMatch(listing, [job("Data Engineer")])).toBeNull();
     expect(bestMatch(listing, [job("Audio DSP Engineer", "Berlin, Germany")])).toBeNull();
+  });
+});
+
+describe("locationCompatible", () => {
+  it("understands city abbreviations used on job boards", () => {
+    expect(locationCompatible("San Francisco, CA", "SF, NYC, SEA")).toBe(true);
+    expect(locationCompatible("New York, NY", "NYC")).toBe(true);
+    expect(locationCompatible("Miami, FL", "Berlin, Germany")).toBe(false);
+    expect(locationCompatible("United States", "Remote - USA")).toBe(true);
   });
 });
 

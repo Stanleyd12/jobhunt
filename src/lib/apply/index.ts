@@ -60,6 +60,9 @@ export async function prepareApplication(jobId: number): Promise<Draft> {
   const profile = getProfile();
   if (!profile) throw new Error("Upload your resume first.");
   const job = getJob(jobId);
+  if (job.ats === "linkedin") {
+    throw new Error("We only have LinkedIn's link for this job, so Quick apply can't read the form yet. Open it and press Apply there.");
+  }
   const url = formUrl(job);
 
   const browser = await launchBrowser({ headless: true });

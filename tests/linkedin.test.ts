@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  detectApplyType,
   extractExternalApplyUrl,
   linkedInJobIdFromUrl,
   parseAlertEmail,
@@ -48,6 +49,14 @@ describe("LinkedIn posting", () => {
 
   it("returns null for Easy Apply-only postings", () => {
     expect(extractExternalApplyUrl("<div>no apply link</div>")).toBeNull();
+  });
+
+  it("tells company-site listings from Easy Apply without the link", () => {
+    // Shape of LinkedIn's logged-out page in Dec 2026: the offsite target is hidden behind sign-in.
+    const offsite = `<button class="sign-up-modal__outlet top-card-layout__cta" data-modal="job-details-topcard-apply-modal"> Apply <icon data-svg-class-name="apply-button__offsite-apply-icon-svg"></icon></button><div class="contextual-sign-in-modal" data-impression-id="public_jobs_apply-link-offsite_contextual-sign-in-modal">`;
+    expect(detectApplyType(offsite)).toBe("offsite");
+    expect(detectApplyType(`<div data-impression-id="public_jobs_apply-link-onsite_contextual-sign-in-modal">Easy Apply</div>`)).toBe("easy_apply");
+    expect(parsePostingHtml("1", fx("linkedin-posting.html")).applyType).toBe("offsite");
   });
 });
 

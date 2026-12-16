@@ -131,6 +131,11 @@ const MIGRATIONS: string[] = [
     finished_at TEXT
   );
   `,
+  `
+  -- Older runs marked many offsite jobs as "Easy Apply only" because LinkedIn stopped showing the
+  -- company link to logged-out visitors. Forget those so the next run checks them again.
+  DELETE FROM listings WHERE source = 'linkedin' AND job_id IS NULL AND resolve_status IN ('easy_apply_only', 'not_found');
+  `,
 ];
 
 function migrate(d: DatabaseSync) {

@@ -41,6 +41,7 @@ vi.mock("@/lib/sources/linkedin", async (orig) => {
     "Python Engineer music": [
       { jobId: "1001", title: "Audio Software Engineer", company: "SoundCo", location: "Miami, FL", postedAt: null, url: "u1" },
       { jobId: "1003", title: "Backend Engineer", company: "EasyApplyCo", location: "Remote", postedAt: null, url: "u3" },
+      { jobId: "1004", title: "Platform Engineer", company: "MusicBiz", location: "New York, NY", postedAt: null, url: "u4" },
     ],
   } as Record<string, import("@/lib/sources/linkedin").LinkedInCard[]>;
   return {
@@ -48,13 +49,14 @@ vi.mock("@/lib/sources/linkedin", async (orig) => {
     runSearch: vi.fn(async (s: { keywords: string }) => cards[s.keywords] ?? []),
     fetchPosting: vi.fn(async (id: string) => ({
       jobId: id,
-      title: id === "1001" ? "Audio Software Engineer" : "Backend Engineer",
-      company: id === "1001" ? "SoundCo" : "EasyApplyCo",
+      title: { "1001": "Audio Software Engineer", "1003": "Backend Engineer", "1004": "Platform Engineer" }[id]!,
+      company: { "1001": "SoundCo", "1003": "EasyApplyCo", "1004": "MusicBiz" }[id]!,
       location: "Miami, FL",
       postedAt: null,
       url: `https://www.linkedin.com/jobs/view/${id}`,
       description: "Build audio tools in Python.",
       externalApplyUrl: id === "1001" ? "https://jobs.lever.co/soundco/abc" : null,
+      applyType: id === "1003" ? "easy_apply" : "offsite",
       criteria: {},
     })),
   };
@@ -90,13 +92,30 @@ describe("discovery from a resume alone", () => {
 
     const run = latestRun()!;
     expect(run.status).toBe("done");
-    expect(run.progress).toMatchObject({ searchesTotal: 2, searchesDone: 2, listingsSeen: 3, opened: 2, onCompanySites: 1, scored: 1 });
+    expect(run.progress).toMatchObject({
+      searchesTotal: 2, searchesDone: 2, listingsSeen: 4, opened: 3, onCompanySites: 1, viaLinkedIn: 1, easyApplyOnly: 1, scored: 2, throttled: false,
+    });
 
     const { listSources, listFeed } = await import("@/lib/store");
     expect(listSources().filter((s) => s.auto).map((s) => s.config.keywords)).toEqual(["Audio Software Engineer", "Python Engineer music"]);
     const feed = listFeed(1, 0);
-    expect(feed).toHaveLength(1);
-    expect(feed[0]).toMatchObject({ company: "SoundCo", ats: "lever", score: 82, applyUrl: "https://jobs.lever.co/soundco/abc" });
+    expect(feed.map((j) => [j.company, j.ats])).toEqual(expect.arrayContaining([["SoundCo", "lever"], ["MusicBiz", "linkedin"]]));
+    expect(feed).toHaveLength(2);
+    expect(feed.find((j) => j.company === "SoundCo")).toMatchObject({ score: 82, applyUrl: "https://jobs.lever.co/soundco/abc" });
+  });
+
+  it("stops politely when LinkedIn says to slow down", async () => {
+    const li = await import("@/lib/sources/linkedin");
+    const { ThrottledError } = await import("@/lib/http");
+    vi.mocked(li.runSearch).mockRejectedValueOnce(new ThrottledError("www.linkedin.com"));
+    const { startDiscovery, latestRun, isRunning } = await import("@/lib/discovery");
+    startDiscovery("manual");
+    await vi.waitFor(() => expect(isRunning()).toBe(false), { timeout: 5000 });
+    const run = latestRun()!;
+    expect(run.status).toBe("done");
+    expect(run.progress.throttled).toBe(true);
+    expect(run.progress.searchesDone).toBe(1);
+    expect(run.progress.step).toMatch(/slow down/);
   });
 
   it("doesn't reopen listings it has already seen", async () => {
