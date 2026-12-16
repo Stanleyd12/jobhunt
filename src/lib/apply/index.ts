@@ -6,7 +6,9 @@ import { launchBrowser, newContext } from "./browser";
 import { draftAnswers, type DraftAnswer } from "./draft";
 import { listSavedAnswers, markUsed, saveAnswer } from "./memory";
 import { formUrl, readForm } from "./form";
-import { sendApplication, type SendOutcome } from "./submit";
+import { openWindows, sendApplication, type SendOutcome } from "./submit";
+import { closeStaleSessions, startSession, updateSession } from "./session";
+import { emailAccount, waitForEmailCode } from "../email";
 
 export const DAILY_CAP = Number(process.env.JOBHUNT_DAILY_CAP ?? 15);
 export const MIN_GAP_MINUTES = Number(process.env.JOBHUNT_MIN_GAP_MINUTES ?? 3);
@@ -159,24 +161,33 @@ export async function send(jobId: number): Promise<SendOutcome> {
   if (missing.length) return { status: "error", message: `Fill these required fields first: ${missing.join(", ")}` };
 
   const resume = getResumeFile(profile.id);
+  const profileId = profile.id;
+  startSession(profileId, jobId);
   const outcome = await sendApplication({
+    key: `${profileId}:${jobId}`,
     url: draft.formUrl,
     answers: draft.answers,
     resume,
     autoSubmit: process.env.JOBHUNT_SUBMIT_MODE !== "manual",
+    hooks: {
+      onState: (u) => updateSession(profileId, jobId, u),
+      onSent: (url) => markSent(jobId, url, profileId),
+      findCode: emailAccount()
+        ? (since) => waitForEmailCode({ since, hints: [job.company, draft.formUrl.match(/greenhouse|lever|ashby|workable|smartrecruiters/i)?.[0] ?? ""] })
+        : undefined,
+    },
   });
 
-  if (outcome.status === "sent") {
-    markSent(jobId, outcome.confirmationUrl);
-  } else {
-    saveDraft(profile.id, jobId, { ...draft, awaitingConfirmation: outcome.status === "needs_you", lastMessage: outcome.message });
+  if (outcome.status !== "sent") {
+    const latest = getDraft(profileId, jobId)?.draft ?? draft;
+    saveDraft(profileId, jobId, { ...latest, awaitingConfirmation: true, lastMessage: outcome.message });
   }
   return outcome;
 }
 
 /** Record exactly what was sent, then move the application to "sent". */
-export function markSent(jobId: number, note?: string) {
-  const profile = getProfile();
+export function markSent(jobId: number, note?: string, profileId?: number) {
+  const profile = getProfile(profileId);
   if (!profile) return;
   const current = getDraft(profile.id, jobId);
   const snapshot = current?.draft
@@ -189,4 +200,9 @@ export function markSent(jobId: number, note?: string) {
   getDb()
     .prepare("UPDATE applications SET sent_at = COALESCE(sent_at, datetime('now')) WHERE profile_id = ? AND job_id = ?")
     .run(profile.id, jobId);
+}
+
+/** Called on page loads: a window that no longer exists (e.g. after a restart) is marked closed. */
+export function tidySendSessions() {
+  closeStaleSessions((key) => openWindows.has(key));
 }

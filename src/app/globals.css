@@ -60,3 +60,6 @@ h2,
 .chip-good {
   @apply inline-flex items-center rounded-full border border-teal/30 bg-teal-soft px-2.5 py-1 text-xs text-teal;
 }
+.pill-select {
+  @apply cursor-pointer rounded-full border border-line bg-white/70 py-2 pr-8 pl-3.5 text-sm outline-none focus:border-ink-2;
+}

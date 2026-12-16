@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db";
 import { getProfile } from "@/lib/profile";
 import { hasApiKey } from "@/lib/claude";
 import { dismissJob, setApplicationStatus } from "@/lib/store";
+import { updateSession } from "@/lib/apply/session";
 import { getDraft, markSent, prepareApplication, send, updateAnswers } from "@/lib/apply";
 import type { ActionState } from "../actions";
 
@@ -63,6 +64,8 @@ export async function saveOrSend(_: ActionState, form: FormData): Promise<Action
 export async function confirmSent(form: FormData) {
   const jobId = Number(form.get("jobId"));
   markSent(jobId, "Finished in the browser window");
+  const p = getProfile();
+  if (p) updateSession(p.id, jobId, { state: "sent", message: "You marked it as sent.", active: false });
   revalidatePath("/", "layout");
   redirect("/apply?sent=1");
 }

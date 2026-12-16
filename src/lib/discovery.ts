@@ -9,14 +9,19 @@ import { findCompanyBoard, suggestCompanies } from "./sources/companies";
 import { ThrottledError } from "./http";
 import type { BoardCache } from "./ats/resolve";
 import type { AtsJob, AtsKind } from "./ats/types";
+import { emailAccount, lastEmailSync } from "./email";
+import { ageDays } from "./jobfacts";
+import { checkInbox, isCheckingInbox } from "./inbox";
 
 /** Most postings opened in one run. Keeps a run to roughly 10-15 minutes at LinkedIn's polite pace. */
 const MAX_POSTINGS_PER_RUN = Number(process.env.JOBHUNT_MAX_PER_RUN ?? 40);
 /** Most company-board jobs scored in one run. */
 const MAX_BOARD_JOBS_PER_RUN = Number(process.env.JOBHUNT_MAX_BOARD_JOBS ?? 60);
 const DAILY_HOURS = 20;
+/** Board postings older than this are skipped: old postings rarely reply. */
+const MAX_AGE_DAYS = Number(process.env.JOBHUNT_MAX_AGE_DAYS ?? 30);
 
-export type RunPhase = "planning" | "boards" | "scoring" | "linkedin" | "checking" | "done";
+export type RunPhase = "email" | "planning" | "boards" | "scoring" | "linkedin" | "checking" | "done";
 
 export interface RunProgress {
   step: string;
@@ -141,6 +146,11 @@ export function startDiscovery(trigger: "resume" | "daily" | "manual", opts: { r
 
 /** Kick off the daily run if the last one finished long enough ago. Safe to call on every page load. */
 export function maybeStartDailyRun() {
+  // Between full searches, check the inbox about once an hour for replies and alerts.
+  const mail = lastEmailSync();
+  if (emailAccount() && !isCheckingInbox() && !g.__jobhuntRun && (!mail || Date.now() - Date.parse(mail.at) > 3_600_000)) {
+    void checkInbox().catch(() => undefined);
+  }
   if (g.__jobhuntRun || !getProfile()) return;
   const last = latestRun();
   if (!last) {
@@ -178,6 +188,19 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     const profile = getProfile(profileId);
     if (!profile) throw new Error("No profile");
 
+    // 0. Your inbox: job alerts and replies about applications.
+    if (emailAccount()) {
+      phase("email");
+      p.step = "Reading your inbox for job alerts and replies";
+      save();
+      const r = await checkInbox();
+      note(
+        r.error
+          ? `Email: couldn't read it (${r.error})`
+          : `Email: ${r.read} new, ${r.alerts} job alert${r.alerts === 1 ? "" : "s"}, ${r.updates.length} application update${r.updates.length === 1 ? "" : "s"}`,
+      );
+    }
+
     const mine = () => listSources(profileId).filter((s) => s.enabled);
     if (replan || !mine().some((s) => s.auto)) {
       phase("planning");
@@ -206,7 +229,11 @@ async function discover(runId: number, profileId: number, replan: boolean) {
         });
         if (found) {
           p.listingsSeen += found.jobs.length;
-          const fresh = found.jobs.filter((j) => !known.has(j.applyUrl));
+          const fresh = found.jobs.filter((j) => {
+            if (known.has(j.applyUrl)) return false;
+            const age = ageDays(j.postedAt, null);
+            return age == null || age <= MAX_AGE_DAYS;
+          });
           // Large boards (hundreds of jobs) are screened in chunks so each pass stays quick.
           const before = boardJobs.length;
           for (let i = 0; i < fresh.length; i += 250) boardJobs.push(...(await screenCards(profile.data, fresh.slice(i, i + 250))));

@@ -164,6 +164,22 @@ const MIGRATIONS: string[] = [
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `,
+  `
+  -- What the Send browser window is doing, so the app can tell you when it needs you.
+  CREATE TABLE send_sessions (
+    profile_id INTEGER NOT NULL,
+    job_id INTEGER NOT NULL,
+    state TEXT NOT NULL,             -- filling | waiting | checking | code | captcha | errors | needs_more | sent | closed | failed
+    message TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT '[]', -- JSON string[]: the specific problems the page shows
+    log TEXT NOT NULL DEFAULT '[]',     -- JSON {at, text}[]
+    shot BLOB,                       -- latest screenshot of the window (JPEG)
+    active INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (profile_id, job_id)
+  );
+  `,
 ];
 
 function migrate(d: DatabaseSync) {

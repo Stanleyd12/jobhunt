@@ -1,5 +1,6 @@
 import { listSources } from "@/lib/store";
-import { addByLink, addCompany, addSearch, importAlertEmail, removeSource, runSources } from "../actions";
+import { emailAccount, lastEmailSync } from "@/lib/email";
+import { checkEmailNow, addByLink, addCompany, addSearch, importAlertEmail, removeSource, runSources } from "../actions";
 import { ActionForm } from "@/components/ActionForm";
 
 export const dynamic = "force-dynamic";
@@ -8,6 +9,8 @@ export default function SourcesPage() {
   const all = listSources();
   const searches = all.filter((s) => s.kind === "linkedin_search");
   const companies = all.filter((s) => s.kind === "company");
+  const account = emailAccount();
+  const mail = lastEmailSync();
 
   return (
     <div className="space-y-8">
@@ -18,6 +21,71 @@ export default function SourcesPage() {
           Nothing to set up: I pick these from your profile and check them every day. Add your own if you like.
         </p>
       </div>
+
+      <section className={`card space-y-4 ${account ? "" : "border-tang/50"}`} id="email">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-xl font-semibold">Your email</h2>
+          {account && <span className="chip-good">Connected: {account}</span>}
+        </div>
+        <p className="text-sm text-ink-2">
+          With your email connected, the app picks up job alerts (LinkedIn, Indeed and others), moves your applications along when companies
+          reply (received, interview, rejected, offer), and types in the codes job sites email you while sending. It reads your Inbox only,
+          skips Spam, Promotions and anything that looks like a scam, and never sends, deletes or marks anything read. Short previews of new
+          emails are sent to Claude to sort them.
+        </p>
+        {account ? (
+          <>
+            {mail && (
+              <div className="text-sm text-muted">
+                Last checked {new Date(mail.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.{" "}
+                {mail.report.error
+                  ? `Problem: ${mail.report.error}`
+                  : `${mail.report.read} new, ${mail.report.alerts} alerts, ${mail.report.updates.length} updates.`}
+              </div>
+            )}
+            {mail && mail.report.updates.length > 0 && (
+              <ul className="space-y-1 text-sm">
+                {mail.report.updates.map((u, i) => (
+                  <li key={i}>
+                    <strong>{u.company}</strong> {u.role ? `(${u.role})` : ""}: {u.summary}
+                    {!u.matched && <span className="text-muted"> · not an application made in this app</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {mail && mail.report.outreach.length > 0 && (
+              <div className="text-sm">
+                <p className="font-medium">Recruiters who reached out</p>
+                <ul className="mt-1 space-y-1">
+                  {mail.report.outreach.map((o, i) => (
+                    <li key={i}>
+                      {o.from}
+                      {o.company ? ` (${o.company})` : ""}: {o.summary}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <ActionForm action={checkEmailNow} submitLabel="Check email now" pendingLabel="Reading your inbox…" submitClassName="btn-ghost" />
+            <p className="text-xs text-muted">It also checks by itself about once an hour while the app is open.</p>
+          </>
+        ) : (
+          <ol className="list-decimal space-y-1.5 pl-5 text-sm text-ink-2">
+            <li>
+              Gmail: turn on 2-Step Verification, then make an app password at{" "}
+              <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer" className="link">
+                myaccount.google.com/apppasswords
+              </a>
+              . (Outlook, Yahoo and iCloud have the same thing in their security settings.)
+            </li>
+            <li>
+              Open the <code>.env</code> file in the app folder and add two lines: <code>JOBHUNT_EMAIL_USER=you@gmail.com</code> and{" "}
+              <code>JOBHUNT_EMAIL_APP_PASSWORD=</code> followed by the app password.
+            </li>
+            <li>Restart the app. This box then says Connected.</li>
+          </ol>
+        )}
+      </section>
 
       <section className="card space-y-4">
         <div>

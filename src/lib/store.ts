@@ -2,6 +2,7 @@ import "server-only";
 import { getDb, parseJson } from "./db";
 import type { LinkedInSearch } from "./sources/linkedin";
 import { activeProfileId } from "./profile";
+import { ageDays, parsePay, workplaceOf, type Pay, type Workplace } from "./jobfacts";
 
 // ---------- sources ----------
 export interface SourceRow {
@@ -70,6 +71,10 @@ export interface FeedJob {
   gaps: string[];
   dealbreakers: string[];
   applicationStatus: string | null;
+  pay: Pay | null;
+  workplace: Workplace;
+  /** Days since posted (or found). */
+  age: number | null;
 }
 
 export function listFeed(profileId: number, minScore: number): FeedJob[] {
@@ -102,7 +107,77 @@ export function listFeed(profileId: number, minScore: number): FeedJob[] {
     gaps: parseJson<string[]>(r.gaps, []),
     dealbreakers: parseJson<string[]>(r.dealbreakers, []),
     applicationStatus: (r.app_status as string) ?? null,
+    pay: parsePay(r.salary as string | null, r.description as string | null),
+    workplace: workplaceOf({
+      remote: r.remote == null ? null : Boolean(r.remote),
+      location: (r.location as string) ?? null,
+      title: String(r.title),
+      description: (r.description as string) ?? null,
+    }),
+    age: ageDays((r.posted_at as string) ?? null, (r.created_at as string) ?? null),
   }));
+}
+
+// ---------- feed filters ----------
+export interface FeedFilter {
+  sort: "best" | "new" | "pay";
+  /** Only postings from the last N days (0 = any age). */
+  days: number;
+  where: "" | "remote" | "hybrid" | "onsite";
+  /** Text that must appear in the location, e.g. "Miami". */
+  place: string;
+  /** Lowest yearly pay; jobs that don't list pay are kept unless `paidOnly`. */
+  pay: number;
+  paidOnly: boolean;
+  quickOnly: boolean;
+}
+
+export const DEFAULT_FILTER: FeedFilter = { sort: "best", days: 7, where: "", place: "", pay: 0, paidOnly: false, quickOnly: false };
+
+export function filterFromParams(sp: Record<string, string | string[] | undefined>): FeedFilter {
+  const one = (k: string) => (Array.isArray(sp[k]) ? sp[k]![0] : sp[k]) ?? "";
+  const sort = one("sort");
+  const where = one("where");
+  return {
+    sort: sort === "new" || sort === "pay" ? sort : "best",
+    days: one("days") === "" ? DEFAULT_FILTER.days : Math.max(0, Number(one("days")) || 0),
+    where: where === "remote" || where === "hybrid" || where === "onsite" ? where : "",
+    place: one("place").trim(),
+    pay: Math.max(0, Number(one("pay")) || 0),
+    paidOnly: one("paid") === "1",
+    quickOnly: one("quick") === "1",
+  };
+}
+
+/** Apply the Jobs page filters and sort. Pure, so it's easy to test. */
+export function applyFilter(jobs: FeedJob[], f: FeedFilter): FeedJob[] {
+  const place = f.place.toLowerCase();
+  const out = jobs.filter((j) => {
+    if (f.days && j.age != null && j.age > f.days) return false;
+    if (f.where && j.workplace !== f.where) return false;
+    if (place && !(j.location ?? "").toLowerCase().includes(place)) return false;
+    if (f.paidOnly && !j.pay) return false;
+    if (f.pay && j.pay && j.pay.max < f.pay) return false;
+    if (f.quickOnly && j.ats === "linkedin") return false;
+    return true;
+  });
+  const by = {
+    best: (a: FeedJob, b: FeedJob) => (b.score ?? -1) - (a.score ?? -1),
+    new: (a: FeedJob, b: FeedJob) => (a.age ?? 9999) - (b.age ?? 9999),
+    pay: (a: FeedJob, b: FeedJob) => (b.pay?.max ?? 0) - (a.pay?.max ?? 0),
+  }[f.sort];
+  return out.sort(by);
+}
+
+/** The places jobs in the feed are in, most common first, for the place filter. */
+export function topPlaces(jobs: FeedJob[], n = 12): string[] {
+  const counts = new Map<string, number>();
+  for (const j of jobs) {
+    const city = (j.location ?? "").split(/[,(;|]/)[0].trim();
+    if (!city || /^remote$/i.test(city)) continue;
+    counts.set(city, (counts.get(city) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([c]) => c);
 }
 
 export function unresolvedCount(): number {

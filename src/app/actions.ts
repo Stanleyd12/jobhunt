@@ -17,6 +17,8 @@ import {
 } from "@/lib/profile";
 import { resumePdf } from "@/lib/resume";
 import { deleteSavedAnswer, updateSavedAnswer } from "@/lib/apply/memory";
+import { checkInbox } from "@/lib/inbox";
+import { emailAccount } from "@/lib/email";
 import { addCompanySource, addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
 import { ingestCompanyUrl, ingestLinkedInIds, rescoreAll, runLinkedInSearch, type RunReport } from "@/lib/pipeline";
 import { linkedInJobIdFromUrl, parseAlertEmail } from "@/lib/sources/linkedin";
@@ -306,4 +308,19 @@ export async function editSavedAnswer(form: FormData) {
   if (form.get("delete")) deleteSavedAnswer(key);
   else updateSavedAnswer(key, String(form.get("value") ?? ""));
   revalidatePath("/profile");
+}
+
+// ---------- email ----------
+
+export async function checkEmailNow(prev: ActionState): Promise<ActionState> {
+  void prev;
+  if (!emailAccount()) return { ok: false, message: "Connect your email first (see the steps above)." };
+  if (!hasApiKey()) return { ok: false, message: "Add ANTHROPIC_API_KEY to your .env file first." };
+  const r = await checkInbox();
+  revalidatePath("/", "layout");
+  if (r.error) return { ok: false, message: `Couldn't read your email: ${r.error}` };
+  return {
+    ok: true,
+    message: `Read ${r.read} new email${r.read === 1 ? "" : "s"}: ${r.alerts} job alert${r.alerts === 1 ? "" : "s"} (${r.leadsAdded} jobs added), ${r.updates.length} application update${r.updates.length === 1 ? "" : "s"}${r.skippedSuspicious ? `, ${r.skippedSuspicious} suspicious skipped` : ""}.`,
+  };
 }

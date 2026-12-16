@@ -2,11 +2,13 @@ import Link from "next/link";
 import { getProfile } from "@/lib/profile";
 import { listApplications, listFeed, sentToday, STATUSES } from "@/lib/store";
 import { setStatus } from "./actions";
-import { DAILY_CAP } from "@/lib/apply";
+import { DAILY_CAP, tidySendSessions } from "@/lib/apply";
+import { sessionsNeedingYou } from "@/lib/apply/session";
 import { maybeStartDailyRun } from "@/lib/discovery";
 import { FitMeter, Monogram } from "@/components/ScoreBadge";
 import { RunBanner } from "@/components/RunBanner";
 import { StartForm } from "@/components/StartForm";
+import { placeLine } from "@/lib/jobfacts";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +28,8 @@ export default function HomePage() {
   const p = profile.data;
   const t = p.targets;
   const apps = listApplications(profile.id);
+  tidySendSessions();
+  const needYou = sessionsNeedingYou(profile.id);
   const ready = listFeed(profile.id, 55)
     .filter((j) => !j.applicationStatus && j.score != null)
     .slice(0, 5);
@@ -79,6 +83,28 @@ export default function HomePage() {
         </Link>
       </section>
 
+      {needYou.length > 0 && (
+        <section className="rounded-2xl border-2 border-tang bg-tang-soft/40 p-5">
+          <h2 className="text-xl font-semibold">Needs you</h2>
+          <ul className="mt-3 space-y-2">
+            {needYou.map((n) => (
+              <li key={n.jobId} className="flex flex-wrap items-center gap-3">
+                <Monogram name={n.company} />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">
+                    {n.title} at {n.company}
+                  </p>
+                  <p className="text-sm text-ink-2">{n.message}</p>
+                </div>
+                <Link href={`/apply/${n.jobId}`} className="btn">
+                  Take a look
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* Ready to apply */}
       <section>
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -110,11 +136,18 @@ export default function HomePage() {
                   </Link>
                   <p className="truncate text-sm text-muted">
                     {j.company}
-                    {j.location ? ` · ${j.location}` : ""}
                     {j.summary ? ` · ${j.summary}` : ""}
                   </p>
+                  <div className="mt-1">
+                    <FitMeter score={j.score} dealbreakers={j.dealbreakers.length} postedAt={j.postedAt} />
+                  </div>
                 </div>
-                <FitMeter score={j.score} dealbreakers={j.dealbreakers.length} postedAt={j.postedAt} />
+                <div className="text-right">
+                  <p className={j.pay ? "serif text-xl leading-none font-semibold" : "text-xs text-muted"}>{j.pay ? j.pay.label : "Pay not listed"}</p>
+                  <p className="mt-1 text-xs font-medium text-ink-2">
+                    {placeLine(j.location, j.workplace)}
+                  </p>
+                </div>
               </li>
             ))}
           </ul>

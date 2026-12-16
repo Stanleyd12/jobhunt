@@ -2,7 +2,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getProfile } from "@/lib/profile";
-import { getDraft, missingRequired, pacingBlock } from "@/lib/apply";
+import { getDraft, missingRequired, pacingBlock, tidySendSessions } from "@/lib/apply";
+import { getSession } from "@/lib/apply/session";
+import { parsePay } from "@/lib/jobfacts";
+import { SendWindow } from "@/components/SendWindow";
 import type { DraftAnswer } from "@/lib/apply/draft";
 import { appliedElsewhere, confirmSent, discardDraft, quickApply, skipJob } from "../actions";
 import { PreviewForm } from "./PreviewForm";
@@ -83,6 +86,8 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
   const gaps = parseJson<string[]>(m?.gaps, []);
   const dealbreakers = parseJson<string[]>(m?.dealbreakers, []);
   const app = getDraft(profile.id, jobId);
+  tidySendSessions();
+  const session = getSession(profile.id, jobId);
   const canQuickApply = job.ats !== "linkedin";
 
   const header = (
@@ -97,7 +102,7 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
           <p className="mt-1 text-ink-2">
             {job.company}
             {job.location ? ` · ${job.location}` : ""}
-            {job.salary ? ` · ${job.salary}` : ""}
+            {parsePay(job.salary) ? ` · ${parsePay(job.salary)!.label}` : ""}
           </p>
         </div>
         <div className="flex flex-col items-end gap-2">
@@ -181,6 +186,8 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
     <div className="mx-auto max-w-3xl space-y-8">
       {header}
 
+      {session && <SendWindow s={session} jobId={jobId} />}
+
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-2xl bg-paper-2 px-4 py-3 text-sm text-ink-2">
         <span>This is exactly what goes to {job.company}. Change anything, then Send.</span>
         {needAnswers > 0 && <span className="font-semibold text-tang-dark">{needAnswers} need your answer</span>}
@@ -189,7 +196,7 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
           Their form ↗
         </a>
       </div>
-      {d.lastMessage && <p className="text-sm text-tang-dark">{d.lastMessage}</p>}
+      {d.lastMessage && !session && <p className="text-sm text-tang-dark">{d.lastMessage}</p>}
 
       {d.needsAccount ? (
         <div className="card text-sm">
