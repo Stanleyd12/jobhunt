@@ -70,13 +70,15 @@ export interface AppliedRow {
   unseen: number;
   /** Sent over three weeks ago with no update since. */
   stale: boolean;
+  /** Found in the person's email (applied before using the app). */
+  fromEmail: boolean;
 }
 
 /** Sent applications (or drafts), newest activity first. */
 export function listApplied(profileId: number, which: "sent" | "drafts"): AppliedRow[] {
   const rows = getDb()
     .prepare(
-      `SELECT a.id, a.job_id, a.status, a.sent_at, a.created_at, a.updated_at, j.company, j.title, j.location, j.remote,
+      `SELECT a.id, a.job_id, a.status, a.channel, a.sent_at, a.created_at, a.updated_at, j.company, j.title, j.location, j.remote,
               j.salary, j.description, m.score,
               (a.status = 'sent' AND a.sent_at < datetime('now', '-21 days')) AS stale,
               (SELECT COUNT(*) FROM application_emails e WHERE e.application_id = a.id AND e.seen = 0) AS unseen,
@@ -85,7 +87,7 @@ export function listApplied(profileId: number, which: "sent" | "drafts"): Applie
        FROM applications a JOIN jobs j ON j.id = a.job_id
        LEFT JOIN matches m ON m.job_id = a.job_id AND m.profile_id = a.profile_id
        WHERE a.profile_id = ? AND ${which === "drafts" ? "a.status = 'drafted'" : "a.status != 'drafted'"}
-       ORDER BY COALESCE((SELECT MAX(received_at) FROM application_emails e WHERE e.application_id = a.id), a.updated_at) DESC`,
+       ORDER BY COALESCE(a.sent_at, a.created_at) DESC`,
     )
     .all(profileId) as Record<string, unknown>[];
   return rows.map((r) => ({
@@ -109,6 +111,7 @@ export function listApplied(profileId: number, which: "sent" | "drafts"): Applie
     lastEmail: parseJson(r.last_email, null),
     unseen: Number(r.unseen),
     stale: Boolean(r.stale),
+    fromEmail: r.channel === "email_import",
   }));
 }
 

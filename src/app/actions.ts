@@ -19,6 +19,7 @@ import { resumePdf } from "@/lib/resume";
 import { deleteSavedAnswer, updateSavedAnswer } from "@/lib/apply/memory";
 import { checkInbox } from "@/lib/inbox";
 import { markEmailSeen, saveNotes } from "@/lib/applied";
+import { IMPORT_RANGES, startEmailImport } from "@/lib/pastapps";
 import { getDb } from "@/lib/db";
 import { emailAccount } from "@/lib/email";
 import { addCompanySource, addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
@@ -350,4 +351,13 @@ export async function deleteDraft(form: FormData) {
   if (!p) return;
   getDb().prepare("DELETE FROM applications WHERE profile_id = ? AND job_id = ? AND status = 'drafted'").run(p.id, Number(form.get("jobId")));
   revalidatePath("/", "layout");
+}
+
+/** Scan email for applications sent before using the app. */
+export async function startPastImport(form: FormData) {
+  const days = Number(form.get("days"));
+  if (!IMPORT_RANGES.some((r) => r.days === days)) return;
+  if (!hasApiKey()) return;
+  startEmailImport(days);
+  revalidatePath("/applied");
 }

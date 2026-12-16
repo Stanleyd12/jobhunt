@@ -59,7 +59,15 @@ export function emailLink(messageId: string): string | null {
 }
 
 /** Recent messages, newest last. */
-export async function fetchRecent(opts: { since: Date; max?: number }): Promise<Email[]> {
+export async function fetchRecent(opts: {
+  since: Date;
+  max?: number;
+  /** Search to use instead of the job-alert one: Gmail search text, and the IMAP equivalent for other providers. */
+  search?: { gmail: string; imap: Record<string, unknown> };
+  /** Skip the HTML part and keep only the start of the text (for scanning many emails quickly). */
+  light?: boolean;
+  onProgress?: (done: number, total: number) => void;
+}): Promise<Email[]> {
   const cfg = config();
   if (!cfg) return [];
   const { ImapFlow } = await import("imapflow");
@@ -78,9 +86,17 @@ export async function fetchRecent(opts: { since: Date; max?: number }): Promise<
     const lock = await client.getMailboxLock(box, { readOnly: true });
     try {
       const days = Math.max(1, Math.ceil((Date.now() - opts.since.getTime()) / 86_400_000));
-      const query = cfg.gmail ? { gmraw: gmailQuery(days) } : { since: opts.since };
+      const query = opts.search
+        ? cfg.gmail
+          ? { gmraw: `${opts.search.gmail} newer_than:${days}d` }
+          : { ...opts.search.imap, since: opts.since }
+        : cfg.gmail
+          ? { gmraw: gmailQuery(days) }
+          : { since: opts.since };
       const uids = ((await client.search(query, { uid: true })) || []) as number[];
       const pick = uids.slice(-(opts.max ?? 60));
+      let done = 0;
+      opts.onProgress?.(0, pick.length);
       if (pick.length) {
         for await (const m of client.fetch(pick, { uid: true, source: true, envelope: true, flags: true }, { uid: true })) {
           // Messages the mail provider or the user flagged as junk are skipped.
@@ -88,6 +104,7 @@ export async function fetchRecent(opts: { since: Date; max?: number }): Promise<
           if (!m.source) continue;
           const parsed = await simpleParser(m.source.length > 400_000 ? m.source.subarray(0, 400_000) : m.source);
           const date = parsed.date ?? (m.envelope?.date ? new Date(m.envelope.date) : new Date());
+          opts.onProgress?.(++done, pick.length);
           if (date < opts.since) continue;
           const from = parsed.from?.value?.[0];
           out.push({
@@ -97,8 +114,8 @@ export async function fetchRecent(opts: { since: Date; max?: number }): Promise<
             fromName: from?.name ?? "",
             subject: parsed.subject ?? "",
             date,
-            text: (parsed.text ?? "").slice(0, 20000),
-            html: typeof parsed.html === "string" ? parsed.html.slice(0, 200000) : "",
+            text: (parsed.text ?? (typeof parsed.html === "string" ? parsed.html.replace(/<[^>]+>/g, " ") : "")).slice(0, opts.light ? 3000 : 20000),
+            html: opts.light ? "" : typeof parsed.html === "string" ? parsed.html.slice(0, 200000) : "",
           });
         }
       }

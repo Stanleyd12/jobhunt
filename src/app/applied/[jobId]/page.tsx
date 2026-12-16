@@ -149,9 +149,14 @@ export default async function AppliedDetailPage({ params }: PageProps<"/applied/
               </li>
             ))}
           </ul>
-          <a href={a.applyUrl} target="_blank" rel="noreferrer" className="link mt-3 inline-block text-sm">
-            See the posting ↗
-          </a>
+          {a.fromEmail ? (
+            <p className="mt-3 text-sm text-muted">Found in your email: you applied before using the app.</p>
+          ) : null}
+          {!a.applyUrl.startsWith("email-import:") && (
+            <a href={a.applyUrl} target="_blank" rel="noreferrer" className="link mt-3 inline-block text-sm">
+              {a.fromEmail ? "Open the first email ↗" : "See the posting ↗"}
+            </a>
+          )}
           {a.description && (
             <details className="mt-3 text-sm">
               <summary className="link cursor-pointer">Read the full description</summary>
