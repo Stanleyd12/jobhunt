@@ -1,113 +1,201 @@
 import Link from "next/link";
 import { getProfile } from "@/lib/profile";
-import { listApplications, sentToday, STATUSES } from "@/lib/store";
+import { listApplications, listFeed, sentToday, STATUSES } from "@/lib/store";
 import { setStatus } from "./actions";
 import { DAILY_CAP } from "@/lib/apply";
 import { maybeStartDailyRun } from "@/lib/discovery";
-import { ScoreBadge, StatusPill } from "@/components/ScoreBadge";
+import { FitMeter, Monogram } from "@/components/ScoreBadge";
+import { RunBanner } from "@/components/RunBanner";
+import { StartForm } from "@/components/StartForm";
 
 export const dynamic = "force-dynamic";
 
+const money = (n: number) => (n >= 1000 ? `$${Math.round(n / 1000)}K+` : `$${n}+`);
+const REMOTE: Record<string, string> = {
+  remote_only: "Remote only",
+  remote_or_hybrid: "Remote or hybrid",
+  any: "Remote, hybrid or on-site",
+  onsite_only: "On-site",
+};
 
-export default function TrackerPage() {
+export default function HomePage() {
   const profile = getProfile();
-  if (!profile) {
-    return (
-      <div className="card mx-auto max-w-xl text-center">
-        <h1 className="text-2xl font-semibold">Welcome</h1>
-        <p className="mt-2 text-stone-600">
-          Upload your resume and say what you&apos;re after. The app does the searching, finds each job on the company&apos;s own
-          site, and ranks them by how well they fit you.
-        </p>
-        <Link href="/profile" className="btn mt-5">
-          Upload resume
-        </Link>
-      </div>
-    );
-  }
+  if (!profile) return <StartForm first />;
 
   maybeStartDailyRun();
+  const p = profile.data;
+  const t = p.targets;
   const apps = listApplications(profile.id);
-  const counts = Object.fromEntries(STATUSES.map((s) => [s, apps.filter((a) => a.status === s).length]));
-  const today = sentToday(profile.id);
+  const ready = listFeed(profile.id, 55)
+    .filter((j) => !j.applicationStatus && j.score != null)
+    .slice(0, 5);
+  const count = (...s: string[]) => apps.filter((a) => s.includes(a.status)).length;
+  const applied = apps.filter((a) => a.status !== "drafted").length;
+  const stats = [
+    { label: "Applied", value: applied },
+    { label: "Heard back", value: count("viewed", "interview", "offer", "rejected") },
+    { label: "Interviews", value: count("interview", "offer") },
+    { label: "Offers", value: count("offer") },
+  ];
+  const stages = [
+    { key: "sent", label: "Waiting", n: apps.filter((a) => a.status === "sent" && !a.stale).length, tone: "bg-ink" },
+    { key: "viewed", label: "Viewed", n: count("viewed"), tone: "bg-teal/60" },
+    { key: "interview", label: "Interview", n: count("interview"), tone: "bg-tang" },
+    { key: "offer", label: "Offer", n: count("offer"), tone: "bg-teal" },
+    { key: "rejected", label: "No", n: count("rejected", "withdrawn"), tone: "bg-line" },
+    { key: "ghosted", label: "No reply in 3 weeks", n: count("ghosted") + apps.filter((a) => a.stale).length, tone: "bg-paper-2" },
+  ];
+  const chips = [
+    ...t.roles.slice(0, 3),
+    ...t.locations.slice(0, 4),
+    REMOTE[t.remote],
+    t.min_salary ? money(t.min_salary) : null,
+  ].filter(Boolean) as string[];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-12">
+      {/* You */}
+      <section className="grid gap-6 md:grid-cols-[1fr_auto] md:items-end">
         <div>
-          <h1 className="text-2xl font-semibold">Your applications</h1>
-          <p className="text-sm text-stone-600">
-            {today} of {DAILY_CAP} sent in the last 24 hours.
-          </p>
-        </div>
-        <Link href="/jobs" className="btn">
-          Find jobs
-        </Link>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {(["sent", "interview", "offer", "rejected"] as const).map((s) => (
-          <div key={s} className="card py-4">
-            <div className="text-xs font-semibold uppercase tracking-wide text-stone-500">{s}</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums">{counts[s]}</div>
+          <p className="eyebrow">{p.track}</p>
+          <h1 className="mt-2 text-4xl leading-tight font-semibold">{p.name || "Hi there"}</h1>
+          <p className="mt-1 text-lg text-ink-2">{p.headline}</p>
+          {p.summary && <p className="mt-3 max-w-2xl text-sm leading-relaxed text-ink-2">{p.summary}</p>}
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {chips.map((c) => (
+              <span key={c} className="chip">
+                {c}
+              </span>
+            ))}
+            {[...t.industries_preferred, ...t.interests].slice(0, 6).map((c) => (
+              <span key={c} className="chip-good">
+                {c}
+              </span>
+            ))}
           </div>
-        ))}
-      </div>
+        </div>
+        <Link href="/profile" className="btn-ghost justify-self-start">
+          Edit profile
+        </Link>
+      </section>
 
-      {apps.length === 0 ? (
-        <div className="card text-center text-stone-600">
-          No applications yet. Go to <Link href="/jobs" className="underline">Jobs</Link> to start.
+      {/* Ready to apply */}
+      <section>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="text-2xl font-semibold">Ready to apply</h2>
+            <p className="text-sm text-muted">Your best new matches. {sentToday(profile.id)} of {DAILY_CAP} sent today.</p>
+          </div>
+          {ready.length > 0 && (
+            <Link href="/apply" className="btn-accent">
+              Start applying →
+            </Link>
+          )}
         </div>
-      ) : (
-        <div className="card overflow-x-auto p-0">
-          <table className="w-full text-sm">
-            <thead className="border-b border-stone-200 text-left text-xs uppercase tracking-wide text-stone-500">
-              <tr>
-                <th className="px-5 py-3">Job</th>
-                <th className="px-3 py-3">Fit</th>
-                <th className="px-3 py-3">Sent</th>
-                <th className="px-3 py-3">Status</th>
-                <th className="px-5 py-3">Update</th>
-              </tr>
-            </thead>
-            <tbody>
-              {apps.map((a) => (
-                <tr key={a.id} className="border-b border-stone-100 last:border-0">
-                  <td className="px-5 py-3">
-                    <a href={a.applyUrl} target="_blank" rel="noreferrer" className="font-medium hover:underline">
-                      {a.title}
-                    </a>
-                    <div className="text-stone-500">
-                      {a.company}
-                      {a.location ? ` · ${a.location}` : ""}
-                    </div>
-                  </td>
-                  <td className="px-3 py-3">
-                    <ScoreBadge score={a.score} />
-                  </td>
-                  <td className="px-3 py-3 whitespace-nowrap text-stone-600">{a.sentAt ? a.sentAt.slice(0, 10) : "—"}</td>
-                  <td className="px-3 py-3">
-                    <StatusPill status={a.status} />
-                  </td>
-                  <td className="px-5 py-3">
-                    <form action={setStatus} className="flex gap-2">
-                      <input type="hidden" name="jobId" value={a.jobId} />
-                      <select name="status" defaultValue={a.status} className="input w-auto py-1">
-                        {STATUSES.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
-                      <button className="btn-ghost py-1">Save</button>
-                    </form>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="mt-3">
+          <RunBanner />
         </div>
-      )}
+        {ready.length === 0 ? (
+          <div className="card mt-4 text-sm text-ink-2">
+            Nothing new yet. I&apos;m searching in the background; new matches land here as soon as they&apos;re scored.
+          </div>
+        ) : (
+          <ul className="mt-4 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+            {ready.map((j) => (
+              <li key={j.id} className="flex items-center gap-4 px-5 py-4">
+                <Monogram name={j.company} />
+                <div className="min-w-0 flex-1">
+                  <Link href={`/apply/${j.id}`} className="font-medium hover:underline">
+                    {j.title}
+                  </Link>
+                  <p className="truncate text-sm text-muted">
+                    {j.company}
+                    {j.location ? ` · ${j.location}` : ""}
+                    {j.summary ? ` · ${j.summary}` : ""}
+                  </p>
+                </div>
+                <FitMeter score={j.score} dealbreakers={j.dealbreakers.length} postedAt={j.postedAt} />
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-3 text-sm">
+          <Link href="/jobs" className="link">
+            See all jobs
+          </Link>
+        </p>
+      </section>
+
+      {/* How it's going */}
+      <section>
+        <h2 className="text-2xl font-semibold">How it&apos;s going</h2>
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {stats.map((s) => (
+            <div key={s.label} className="card py-4">
+              <div className="serif text-4xl font-semibold tabular-nums">{s.value}</div>
+              <div className="mt-1 text-sm text-muted">{s.label}</div>
+            </div>
+          ))}
+        </div>
+        {applied > 0 && (
+          <div className="mt-4">
+            <div className="flex h-3 overflow-hidden rounded-full bg-paper-2">
+              {stages
+                .filter((s) => s.n > 0)
+                .map((s) => (
+                  <div key={s.key} className={s.tone} style={{ width: `${(s.n / applied) * 100}%` }} title={`${s.label}: ${s.n}`} />
+                ))}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+              {stages
+                .filter((s) => s.n > 0)
+                .map((s) => (
+                  <span key={s.key} className="flex items-center gap-1.5">
+                    <span className={`h-2 w-2 rounded-full ${s.tone}`} />
+                    {s.label} {s.n}
+                  </span>
+                ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Your applications */}
+      <section>
+        <h2 className="text-2xl font-semibold">Your applications</h2>
+        {apps.length === 0 ? (
+          <p className="mt-3 text-sm text-ink-2">Nothing sent yet. When you apply, it shows up here with why you applied and where it stands.</p>
+        ) : (
+          <ul className="mt-4 divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+            {apps.map((a) => (
+              <li key={a.id} className="flex flex-wrap items-center gap-4 px-5 py-4">
+                <Monogram name={a.company} />
+                <div className="min-w-0 flex-1">
+                  <Link href={`/apply/${a.jobId}`} className="font-medium hover:underline">
+                    {a.title}
+                  </Link>
+                  <p className="truncate text-sm text-muted">
+                    {a.company}
+                    {a.sentAt ? ` · sent ${a.sentAt.slice(0, 10)}` : ""}
+                    {a.summary ? ` · ${a.summary}` : ""}
+                  </p>
+                </div>
+                <form action={setStatus} className="flex items-center gap-2">
+                  <input type="hidden" name="jobId" value={a.jobId} />
+                  <select name="status" defaultValue={a.status} aria-label="Update status" className="input w-auto py-1.5 text-xs">
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s === "ghosted" ? "no reply" : s}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="link text-xs">Update</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

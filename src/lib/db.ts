@@ -136,6 +136,23 @@ const MIGRATIONS: string[] = [
   -- company link to logged-out visitors. Forget those so the next run checks them again.
   DELETE FROM listings WHERE source = 'linkedin' AND job_id IS NULL AND resolve_status IN ('easy_apply_only', 'not_found');
   `,
+  `
+  -- Career tracks: each profile row is one track. The app remembers which one is open.
+  CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+  ALTER TABLE sources ADD COLUMN profile_id INTEGER REFERENCES profiles(id) ON DELETE CASCADE;
+  ALTER TABLE runs ADD COLUMN profile_id INTEGER;
+  UPDATE sources SET profile_id = (SELECT MIN(id) FROM profiles) WHERE auto = 1;
+  UPDATE runs SET profile_id = (SELECT MIN(id) FROM profiles);
+
+  -- Where each company posts its jobs, so we look it up once.
+  CREATE TABLE company_boards (
+    key TEXT PRIMARY KEY,            -- normalised company name
+    company TEXT NOT NULL,
+    ats TEXT,                        -- null when no public board was found
+    board TEXT,
+    checked_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  `,
 ];
 
 function migrate(d: DatabaseSync) {

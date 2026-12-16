@@ -1,6 +1,6 @@
 import "server-only";
 import { getDb, parseJson } from "./db";
-import { getProfile } from "./profile";
+import { getProfile, pinnedProfileId } from "./profile";
 import { scoreJob } from "./match";
 import { resolveToCompanySite, type BoardCache } from "./ats/resolve";
 import { detectAts } from "./ats/detect";
@@ -21,7 +21,7 @@ export interface RunReport {
   errors: string[];
 }
 
-const emptyReport = (): RunReport => ({ found: 0, new: 0, resolved: 0, notFound: 0, viaLinkedIn: 0, scored: 0, errors: [] });
+export const emptyReport = (): RunReport => ({ found: 0, new: 0, resolved: 0, notFound: 0, viaLinkedIn: 0, scored: 0, errors: [] });
 
 function upsertJob(j: AtsJob): number {
   const db = getDb();
@@ -49,7 +49,7 @@ function upsertJob(j: AtsJob): number {
 }
 
 async function scoreIfNeeded(jobId: number, report: RunReport) {
-  const profile = getProfile();
+  const profile = getProfile(pinnedProfileId());
   if (!profile) return;
   const db = getDb();
   const done = db.prepare("SELECT 1 FROM matches WHERE job_id = ? AND profile_id = ?").get(jobId, profile.id);
@@ -84,8 +84,14 @@ async function scoreIfNeeded(jobId: number, report: RunReport) {
  */
 async function ingestLinkedIn(jobId: string, report: RunReport, cache: BoardCache, card?: LinkedInCard) {
   const db = getDb();
-  const seen = db.prepare("SELECT id FROM listings WHERE source = 'linkedin' AND source_id = ?").get(jobId);
-  if (seen) return;
+  const seen = db.prepare("SELECT id, job_id FROM listings WHERE source = 'linkedin' AND source_id = ?").get(jobId) as
+    | { id: number; job_id: number | null }
+    | undefined;
+  if (seen) {
+    // Found earlier, maybe for another career track: score it for this one.
+    if (seen.job_id) await scoreIfNeeded(seen.job_id, report);
+    return;
+  }
   report.new++;
 
   const insertListing = (p: { url: string; title: string; company: string; location: string | null; postedAt: string | null }, raw: unknown, status: string, jobRowId: number | null) =>
@@ -244,10 +250,31 @@ export async function ingestCompanyUrl(url: string, fallback?: { title?: string;
   return report;
 }
 
+/** A job found directly on a company's board: store it, fill in its description if needed, score it. */
+export async function ingestBoardJob(job: AtsJob, report: RunReport) {
+  let full = job;
+  if (!full.description && full.board && full.jobId) {
+    const detail = await fetchAtsJob(full.ats, full.board, full.jobId).catch(() => null);
+    if (detail) full = { ...detail, company: job.company };
+  }
+  const id = upsertJob(full);
+  report.new++;
+  report.resolved++;
+  await scoreIfNeeded(id, report);
+}
+
+/** Jobs already stored with a match for this track, by apply URL, so board runs skip them. */
+export function knownApplyUrls(profileId: number): Set<string> {
+  const rows = getDb()
+    .prepare("SELECT j.apply_url FROM jobs j JOIN matches m ON m.job_id = j.id AND m.profile_id = ?")
+    .all(profileId) as { apply_url: string }[];
+  return new Set(rows.map((r) => r.apply_url));
+}
+
 /** Score every job that has no match yet for the current profile (e.g. after the profile changes). */
 export async function rescoreAll(force = false): Promise<RunReport> {
   const report = emptyReport();
-  const profile = getProfile();
+  const profile = getProfile(pinnedProfileId());
   if (!profile) return report;
   const db = getDb();
   if (force) db.prepare("DELETE FROM matches WHERE profile_id = ?").run(profile.id);

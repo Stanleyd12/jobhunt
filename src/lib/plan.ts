@@ -54,14 +54,14 @@ Keep anything plausibly worth a closer look. Drop clear mismatches: wrong field,
 exclude (unless remote), or an industry they want to avoid when the company name makes that obvious.`;
 
 /** Cheap first pass so we only open postings that could fit. */
-export async function screenCards(profile: Profile, cards: LinkedInCard[]): Promise<LinkedInCard[]> {
+export async function screenCards<T extends Pick<LinkedInCard, "title" | "company" | "location">>(profile: Profile, cards: T[]): Promise<T[]> {
   if (cards.length === 0) return [];
   const list = cards.map((c, i) => `${i}. ${c.title} | ${c.company} | ${c.location ?? ""}`).join("\n");
   const { keep } = await structured(ScreenSchema, {
     system: SCREEN_SYSTEM,
     content: `<seeker>\n${JSON.stringify({ headline: profile.headline, years: profile.years_experience, targets: profile.targets })}\n</seeker>\n\n<results>\n${list}\n</results>`,
     effort: "low",
-    maxTokens: 2000,
+    maxTokens: 4000,
   });
   const set = new Set(keep);
   return cards.filter((_, i) => set.has(i));

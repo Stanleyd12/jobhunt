@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getProfile } from "@/lib/profile";
 import { hasApiKey } from "@/lib/claude";
+import { dismissJob, setApplicationStatus } from "@/lib/store";
 import { getDraft, markSent, prepareApplication, send, updateAnswers } from "@/lib/apply";
 import type { ActionState } from "../actions";
 
@@ -55,7 +56,7 @@ export async function saveOrSend(_: ActionState, form: FormData): Promise<Action
 
   const outcome = await send(jobId);
   revalidatePath("/", "layout");
-  if (outcome.status === "sent") redirect("/jobs?sent=1");
+  if (outcome.status === "sent") redirect("/apply?sent=1");
   return { ok: false, message: outcome.message };
 }
 
@@ -63,7 +64,7 @@ export async function confirmSent(form: FormData) {
   const jobId = Number(form.get("jobId"));
   markSent(jobId, "Finished in the browser window");
   revalidatePath("/", "layout");
-  redirect("/jobs?sent=1");
+  redirect("/apply?sent=1");
 }
 
 export async function discardDraft(form: FormData) {
@@ -73,5 +74,21 @@ export async function discardDraft(form: FormData) {
     getDb().prepare("DELETE FROM applications WHERE profile_id = ? AND job_id = ? AND status = 'drafted'").run(profile.id, jobId);
   }
   revalidatePath("/", "layout");
-  redirect("/jobs");
+  redirect("/apply");
+}
+
+/** Apply session: not for me, show the next one. */
+export async function skipJob(form: FormData) {
+  const profile = getProfile();
+  if (profile) dismissJob(profile.id, Number(form.get("jobId")));
+  revalidatePath("/", "layout");
+  redirect("/apply");
+}
+
+/** Apply session: applied on their site myself, show the next one. */
+export async function appliedElsewhere(form: FormData) {
+  const profile = getProfile();
+  if (profile) setApplicationStatus(profile.id, Number(form.get("jobId")), "sent", "Applied on the company site");
+  revalidatePath("/", "layout");
+  redirect("/apply?sent=1");
 }

@@ -1,20 +1,25 @@
 import "server-only";
 import { getDb, parseJson } from "./db";
 import type { LinkedInSearch } from "./sources/linkedin";
+import { activeProfileId } from "./profile";
 
 // ---------- sources ----------
 export interface SourceRow {
   id: number;
   kind: string;
   label: string;
-  config: LinkedInSearch;
+  /** A LinkedIn search, or a company to check ({ name, why, ats, board }). */
+  config: LinkedInSearch & { name?: string; why?: string; ats?: string | null; board?: string | null };
   enabled: boolean;
   auto: boolean;
   lastRunAt: string | null;
 }
 
-export function listSources(): SourceRow[] {
-  const rows = getDb().prepare("SELECT * FROM sources ORDER BY id").all() as Record<string, unknown>[];
+/** Sources for one career track (the open one by default), plus any shared ones. */
+export function listSources(profileId: number | null = activeProfileId()): SourceRow[] {
+  const rows = getDb()
+    .prepare("SELECT * FROM sources WHERE profile_id IS NULL OR profile_id = ? ORDER BY id")
+    .all(profileId ?? -1) as Record<string, unknown>[];
   return rows.map((r) => ({
     id: Number(r.id),
     kind: String(r.kind),
@@ -28,7 +33,15 @@ export function listSources(): SourceRow[] {
 
 export function addLinkedInSearch(s: LinkedInSearch) {
   const label = `${s.keywords} · ${s.location || "anywhere"}${s.workplace ? ` · ${s.workplace}` : ""}`;
-  getDb().prepare("INSERT INTO sources (kind, label, config) VALUES ('linkedin_search', ?, ?)").run(label, JSON.stringify(s));
+  getDb()
+    .prepare("INSERT INTO sources (kind, label, config, profile_id) VALUES ('linkedin_search', ?, ?, ?)")
+    .run(label, JSON.stringify(s), activeProfileId());
+}
+
+export function addCompanySource(name: string) {
+  getDb()
+    .prepare("INSERT INTO sources (kind, label, config, profile_id) VALUES ('company', ?, ?, ?)")
+    .run(name, JSON.stringify({ name, why: "Added by you", ats: null, board: null }), activeProfileId());
 }
 
 export function deleteSource(id: number) {
@@ -116,14 +129,18 @@ export interface TrackerRow {
   applyUrl: string;
   status: AppStatus;
   score: number | null;
+  summary: string | null;
   sentAt: string | null;
   updatedAt: string;
+  /** Sent over three weeks ago with no update since. */
+  stale: boolean;
 }
 
 export function listApplications(profileId: number): TrackerRow[] {
   const rows = getDb()
     .prepare(
-      `SELECT a.id, a.job_id, a.status, a.sent_at, a.updated_at, j.company, j.title, j.location, j.apply_url, m.score
+      `SELECT a.id, a.job_id, a.status, a.sent_at, a.updated_at, j.company, j.title, j.location, j.apply_url, m.score, m.summary,
+              (a.status = 'sent' AND a.sent_at < datetime('now', '-21 days')) AS stale
        FROM applications a JOIN jobs j ON j.id = a.job_id
        LEFT JOIN matches m ON m.job_id = a.job_id AND m.profile_id = a.profile_id
        WHERE a.profile_id = ? ORDER BY a.updated_at DESC`,
@@ -138,6 +155,8 @@ export function listApplications(profileId: number): TrackerRow[] {
     applyUrl: String(r.apply_url),
     status: r.status as AppStatus,
     score: r.score == null ? null : Number(r.score),
+    summary: (r.summary as string) ?? null,
+    stale: Boolean(r.stale),
     sentAt: (r.sent_at as string) ?? null,
     updatedAt: String(r.updated_at),
   }));

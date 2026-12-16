@@ -1,6 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Fraunces, Inter } from "next/font/google";
+import { getProfile, listProfiles } from "@/lib/profile";
+import { switchTrack } from "./actions";
 import "./globals.css";
+
+const fraunces = Fraunces({ subsets: ["latin"], variable: "--font-fraunces", display: "swap" });
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+
+// Every page reads the local database (the open career track), so nothing is prerendered at build time.
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Jobhunt",
@@ -8,31 +17,66 @@ export const metadata: Metadata = {
 };
 
 const NAV = [
-  { href: "/", label: "Tracker" },
+  { href: "/", label: "Home" },
   { href: "/jobs", label: "Jobs" },
-  { href: "/sources", label: "Sources" },
-  { href: "/profile", label: "Profile" },
+  { href: "/apply", label: "Apply" },
 ];
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
+  const tracks = listProfiles();
+  const active = getProfile();
   return (
-    <html lang="en" className="h-full antialiased">
+    <html lang="en" className={`h-full antialiased ${fraunces.variable} ${inter.variable}`}>
       <body className="min-h-full">
-        <header className="border-b border-stone-200 bg-white">
-          <nav className="mx-auto flex max-w-5xl items-center gap-6 px-6 py-3">
-            <Link href="/" className="text-lg font-semibold tracking-tight">
-              jobhunt
+        <header className="border-b border-line">
+          <nav className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-8 gap-y-2 px-6 py-4">
+            <Link href="/" className="serif text-2xl font-semibold tracking-tight">
+              jobhunt<span className="text-tang">.</span>
             </Link>
-            <div className="flex gap-4 text-sm text-stone-600">
-              {NAV.map((n) => (
-                <Link key={n.href} href={n.href} className="hover:text-stone-900">
-                  {n.label}
-                </Link>
-              ))}
-            </div>
+            {active && (
+              <div className="flex gap-1 text-sm">
+                {NAV.map((n) => (
+                  <Link key={n.href} href={n.href} className="rounded-full px-3 py-1.5 text-ink-2 hover:bg-paper-2 hover:text-ink">
+                    {n.label}
+                  </Link>
+                ))}
+              </div>
+            )}
+            {active && (
+              <details className="relative ml-auto">
+                <summary className="flex cursor-pointer list-none items-center gap-2 rounded-full border border-line px-3.5 py-1.5 text-sm hover:bg-paper-2">
+                  <span className="h-2 w-2 rounded-full bg-tang" />
+                  {active.data.track}
+                  <span className="text-muted">▾</span>
+                </summary>
+                <div className="absolute right-0 z-20 mt-2 w-64 rounded-2xl border border-line bg-card p-2 shadow-lg">
+                  <p className="eyebrow px-3 pt-2 pb-1">Career tracks</p>
+                  {tracks.map((t) => (
+                    <form key={t.id} action={switchTrack}>
+                      <input type="hidden" name="id" value={t.id} />
+                      <button
+                        className={`w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-paper-2 ${t.id === active.id ? "font-semibold" : ""}`}
+                      >
+                        {t.data.track}
+                      </button>
+                    </form>
+                  ))}
+                  <Link href="/start" className="block rounded-xl px-3 py-2 text-sm text-tang-dark hover:bg-paper-2">
+                    + Add a career track
+                  </Link>
+                  <div className="my-1 border-t border-line" />
+                  <Link href="/profile" className="block rounded-xl px-3 py-2 text-sm hover:bg-paper-2">
+                    Profile and resume
+                  </Link>
+                  <Link href="/sources" className="block rounded-xl px-3 py-2 text-sm hover:bg-paper-2">
+                    Where we look
+                  </Link>
+                </div>
+              </details>
+            )}
           </nav>
         </header>
-        <main className="mx-auto max-w-5xl px-6 py-8">{children}</main>
+        <main className="mx-auto max-w-5xl px-6 py-10">{children}</main>
       </body>
     </html>
   );

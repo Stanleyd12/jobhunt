@@ -6,6 +6,9 @@ import { getDb, parseJson } from "./db";
 import { structured } from "./claude";
 
 export const ProfileSchema = z.object({
+  track: z
+    .string()
+    .describe("Short name for this career track, 2-5 words, e.g. 'Software engineer, music tech' or 'Photographer'"),
   name: z.string(),
   email: z.string(),
   phone: z.string(),
@@ -46,73 +49,138 @@ export const ProfileSchema = z.object({
 
 export type Profile = z.infer<typeof ProfileSchema>;
 
-const PARSE_SYSTEM = `You turn a resume into a structured job-seeker profile.
-Copy facts exactly as written. Do not invent employers, dates, degrees or skills.
-Use an empty string or empty list when the resume doesn't say.
+const PARSE_SYSTEM = `You build a structured job-seeker profile from a resume, from what the person tells you, or both.
+Copy resume facts exactly as written. Do not invent employers, dates, degrees or skills.
+When there is no resume, take experience, skills and education only from what the person said; leave the rest empty.
+Use an empty string, 0 or an empty list when nothing says.
 For targets, infer sensible starting values from the most recent roles (the user will edit them):
 roles = 3-6 titles they'd realistically apply for next; locations = their current city plus "Remote".
-When the applicant says what they want, follow it closely: put industries and interests they mention in
+When the person says what they want, follow it closely: put industries and interests they mention in
 industries_preferred / interests, industries they want to leave in industries_avoid, places they exclude in
-deal_breakers, and pick roles that use their real skills in the industries they want.`;
+deal_breakers, a salary floor in min_salary, and pick roles that use their real skills in the industries they want.
+Name the track after the kind of work they're going for.`;
 
-export async function parseResume(
-  file: { name: string; type: string; bytes: Buffer },
-  preferences?: string,
-): Promise<Profile> {
-  let content: Anthropic.Beta.BetaContentBlockParam[];
+export type ResumeFile = { name: string; type: string; bytes: Buffer };
+
+async function resumeBlocks(file: ResumeFile): Promise<Anthropic.Beta.BetaContentBlockParam[]> {
   const lower = file.name.toLowerCase();
   if (file.type === "application/pdf" || lower.endsWith(".pdf")) {
-    content = [
-      {
-        type: "document",
-        source: { type: "base64", media_type: "application/pdf", data: file.bytes.toString("base64") },
-      },
-      { type: "text", text: "Extract the profile from this resume." },
+    return [
+      { type: "document", source: { type: "base64", media_type: "application/pdf", data: file.bytes.toString("base64") } },
+      { type: "text", text: "That is their resume." },
     ];
-  } else if (lower.endsWith(".docx")) {
-    const { value } = await mammoth.extractRawText({ buffer: file.bytes });
-    content = [{ type: "text", text: `Resume:\n\n${value}\n\nExtract the profile from this resume.` }];
-  } else {
-    content = [{ type: "text", text: `Resume:\n\n${file.bytes.toString("utf8")}\n\nExtract the profile.` }];
   }
-  if (preferences?.trim()) {
+  if (lower.endsWith(".docx")) {
+    const { value } = await mammoth.extractRawText({ buffer: file.bytes });
+    return [{ type: "text", text: `Their resume:\n\n${value}` }];
+  }
+  return [{ type: "text", text: `Their resume:\n\n${file.bytes.toString("utf8")}` }];
+}
+
+/** Build a profile from a resume, from the person's own words (typed or spoken), or both. */
+export async function buildProfile(input: { resume?: ResumeFile | null; about?: string }): Promise<Profile> {
+  const content: Anthropic.Beta.BetaContentBlockParam[] = input.resume ? await resumeBlocks(input.resume) : [];
+  const about = input.about?.trim();
+  if (about) {
     content.push({
       type: "text",
-      text: `The applicant also said, in their own words, what they want next. Use this for targets; it overrides anything inferred from the resume:\n<what_they_want>\n${preferences.trim()}\n</what_they_want>`,
+      text: `In their own words (typed or spoken, so expect loose phrasing), about themselves and what they want next. Use this for targets; it overrides anything inferred from a resume:\n<in_their_words>\n${about}\n</in_their_words>`,
     });
   }
-  return structured(ProfileSchema, { system: PARSE_SYSTEM, content, effort: preferences?.trim() ? "medium" : "low" });
+  if (!content.length) throw new Error("Tell me about yourself or add a resume.");
+  content.push({ type: "text", text: "Build the profile." });
+  return structured(ProfileSchema, { system: PARSE_SYSTEM, content, effort: about ? "medium" : "low" });
 }
 
-/** v1 runs one profile per local install. The schema keeps profile_id everywhere for multi-user later. */
-export function getProfile(): { id: number; data: Profile; resumeFilename: string | null } | null {
-  const row = getDb().prepare("SELECT id, data, resume_filename FROM profiles ORDER BY id LIMIT 1").get() as
+/** Kept for callers that pass a resume plus optional preferences. */
+export async function parseResume(file: ResumeFile, preferences?: string): Promise<Profile> {
+  return buildProfile({ resume: file, about: preferences });
+}
+
+export interface ProfileRow {
+  id: number;
+  data: Profile;
+  resumeFilename: string | null;
+}
+
+function rowToProfile(row: { id: number; data: string; resume_filename: string | null }): ProfileRow {
+  const data = parseJson<Profile>(row.data, null as unknown as Profile);
+  // Profiles saved before tracks existed have no track name.
+  if (data && !data.track) data.track = data.headline || "My job search";
+  return { id: row.id, data, resumeFilename: row.resume_filename };
+}
+
+/** Background runs pin the track they started for, so switching tracks mid-run doesn't mix them up. */
+const g = globalThis as unknown as { __jobhuntPinnedProfile?: number | null };
+export function pinProfile(id: number | null) {
+  g.__jobhuntPinnedProfile = id;
+}
+export function pinnedProfileId(): number | null {
+  return g.__jobhuntPinnedProfile ?? null;
+}
+
+export function activeProfileId(): number | null {
+  const db = getDb();
+  const set = db.prepare("SELECT value FROM settings WHERE key = 'active_profile'").get() as { value: string } | undefined;
+  if (set && db.prepare("SELECT 1 FROM profiles WHERE id = ?").get(Number(set.value))) return Number(set.value);
+  const first = db.prepare("SELECT id FROM profiles ORDER BY id LIMIT 1").get() as { id: number } | undefined;
+  return first?.id ?? null;
+}
+
+export function setActiveProfile(id: number) {
+  getDb().prepare("INSERT INTO settings (key, value) VALUES ('active_profile', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(id));
+}
+
+/** The open career track, or a specific one by id. */
+export function getProfile(id?: number | null): ProfileRow | null {
+  const want = id ?? activeProfileId();
+  if (want == null) return null;
+  const row = getDb().prepare("SELECT id, data, resume_filename FROM profiles WHERE id = ?").get(want) as
     | { id: number; data: string; resume_filename: string | null }
     | undefined;
-  if (!row) return null;
-  return { id: row.id, data: parseJson<Profile>(row.data, null as unknown as Profile), resumeFilename: row.resume_filename };
+  return row ? rowToProfile(row) : null;
 }
 
-export function saveProfile(data: Profile, resume?: { name: string; type: string; bytes: Buffer }): number {
+export function listProfiles(): ProfileRow[] {
+  const rows = getDb().prepare("SELECT id, data, resume_filename FROM profiles ORDER BY id").all() as {
+    id: number;
+    data: string;
+    resume_filename: string | null;
+  }[];
+  return rows.map(rowToProfile);
+}
+
+/** Update a track (the open one by default). */
+export function saveProfile(data: Profile, resume?: { name: string; type: string; bytes: Buffer }, id?: number): number {
   const db = getDb();
-  const existing = getProfile();
-  if (existing) {
-    if (resume) {
-      db.prepare(
-        "UPDATE profiles SET data = ?, resume_filename = ?, resume_mime = ?, resume_blob = ?, updated_at = datetime('now') WHERE id = ?",
-      ).run(JSON.stringify(data), resume.name, resume.type, resume.bytes, existing.id);
-    } else {
-      db.prepare("UPDATE profiles SET data = ?, updated_at = datetime('now') WHERE id = ?").run(
-        JSON.stringify(data),
-        existing.id,
-      );
-    }
-    return existing.id;
+  const existing = getProfile(id);
+  if (!existing) return createProfile(data, resume);
+  if (resume) {
+    db.prepare(
+      "UPDATE profiles SET data = ?, resume_filename = ?, resume_mime = ?, resume_blob = ?, updated_at = datetime('now') WHERE id = ?",
+    ).run(JSON.stringify(data), resume.name, resume.type, resume.bytes, existing.id);
+  } else {
+    db.prepare("UPDATE profiles SET data = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(data), existing.id);
   }
-  const res = db
+  return existing.id;
+}
+
+/** Add a new career track and make it the open one. */
+export function createProfile(data: Profile, resume?: { name: string; type: string; bytes: Buffer }): number {
+  const res = getDb()
     .prepare("INSERT INTO profiles (data, resume_filename, resume_mime, resume_blob) VALUES (?, ?, ?, ?)")
     .run(JSON.stringify(data), resume?.name ?? null, resume?.type ?? null, resume?.bytes ?? null);
-  return Number(res.lastInsertRowid);
+  const id = Number(res.lastInsertRowid);
+  setActiveProfile(id);
+  return id;
+}
+
+export function deleteProfile(id: number) {
+  const db = getDb();
+  db.prepare("DELETE FROM matches WHERE profile_id = ?").run(id);
+  db.prepare("DELETE FROM applications WHERE profile_id = ?").run(id);
+  db.prepare("DELETE FROM sources WHERE profile_id = ?").run(id);
+  db.prepare("DELETE FROM profiles WHERE id = ?").run(id);
 }
 
 export function getResumeFile(profileId: number): { name: string; type: string; bytes: Buffer } | null {

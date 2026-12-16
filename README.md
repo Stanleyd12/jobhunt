@@ -1,8 +1,8 @@
 # jobhunt
 
-A job search assistant that anyone can run on their own computer. Upload your resume once, and it:
+A job search assistant that anyone can run on their own computer. Tell it what you want (type or talk), add a resume if you have one, and it:
 
-1. **Finds jobs** from LinkedIn (read as a logged-out visitor, slowly, never with your account) and from LinkedIn job alert emails you import.
+1. **Finds jobs** straight from company job boards (Greenhouse, Lever, Ashby, Workable, SmartRecruiters) for companies that fit you, plus LinkedIn (read as a logged-out visitor, slowly, never with your account) and LinkedIn job alert emails you import.
 2. **Finds the real posting** on the company's own careers site or ATS (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday or a company page). You apply there, never through LinkedIn Easy Apply.
 3. **Scores each job** against your profile with Claude: skills, seniority, location, salary, and the industries you want more or less of. You see why it fits and where you fall short.
 4. **Quick apply.** Reads the real application form on the company's site, and Claude drafts every answer from your profile, with written answers tailored to that job. You get a preview of exactly what will be sent and can edit anything. Questions it can't answer honestly (sponsorship, start date...) are flagged for you.
@@ -19,13 +19,13 @@ cp .env.example .env   # then add your Claude API key (or run `ant auth login` a
 npm run dev            # open http://localhost:3000
 ```
 
-Then go to **Profile**, upload your resume, and optionally say what you want in your own words ("tech roles in music, not finance, $120K+, hybrid, Tampa or New York"). That's all the setup. The app:
-- builds your profile and plans its own LinkedIn searches from it,
+Then tell it what you're after in your own words, typed or spoken ("Python dev, want music tech not finance, $120K+, hybrid, Tampa or New York"), and add a resume if you have one. No resume? It writes one from what you said. That's all the setup. The app:
+- builds your profile, picks companies to check and plans LinkedIn searches from it,
 - searches, skips obvious mismatches, finds each job on the company's own site and scores it,
 - shows progress on **Jobs**, where matches appear as they're scored (a full run takes 10 to 15 minutes because LinkedIn is read slowly),
 - runs again by itself once a day while the app is open.
 
-On **Jobs**, press **Quick apply**, check the preview, press **Send**, and move to the next one. **Sources** is optional: add your own searches, LinkedIn alert emails or single links there.
+**Home** shows your profile, your best new matches, how your applications are going and every application's status. **Apply** walks you through your matches one at a time: draft, check, Send, next. Each person can have several **career tracks** (say "Software engineer, music tech" and "Photographer"), each with its own resume, searches and applications; switch from the menu at the top right. **Where we look** is optional: add companies, searches, alert emails or single links there.
 
 Your data stays in `data/jobhunt.db` on your machine.
 

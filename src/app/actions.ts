@@ -2,8 +2,21 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { getProfile, parseResume, refineTargets, saveProfile, type Profile } from "@/lib/profile";
-import { addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
+import {
+  buildProfile,
+  createProfile,
+  deleteProfile,
+  getProfile,
+  listProfiles,
+  parseResume,
+  refineTargets,
+  saveProfile,
+  setActiveProfile,
+  type Profile,
+  type ResumeFile,
+} from "@/lib/profile";
+import { resumePdf } from "@/lib/resume";
+import { addCompanySource, addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
 import { ingestCompanyUrl, ingestLinkedInIds, rescoreAll, runLinkedInSearch, type RunReport } from "@/lib/pipeline";
 import { linkedInJobIdFromUrl, parseAlertEmail } from "@/lib/sources/linkedin";
 import { hasApiKey } from "@/lib/claude";
@@ -45,7 +58,7 @@ export async function uploadResume(_: ActionState, form: FormData): Promise<Acti
     const parsed = await parseResume(resume, preferences);
     const existing = getProfile();
     // Re-uploading without new preferences keeps the ones the user already has.
-    const data: Profile = existing && !preferences.trim() ? { ...parsed, targets: existing.data.targets } : parsed;
+    const data: Profile = existing && !preferences.trim() ? { ...parsed, track: existing.data.track, targets: existing.data.targets } : parsed;
     saveProfile(data, resume);
   } catch (e) {
     return { ok: false, message: `Couldn't read the resume: ${(e as Error).message}` };
@@ -63,6 +76,7 @@ export async function updateProfile(_: ActionState, form: FormData): Promise<Act
   const remote = String(form.get("remote") ?? p.targets.remote) as Profile["targets"]["remote"];
   const next: Profile = {
     ...p,
+    track: String(form.get("track") ?? p.track).trim() || p.track,
     name: String(form.get("name") ?? p.name),
     email: String(form.get("email") ?? p.email),
     phone: String(form.get("phone") ?? p.phone),
@@ -214,4 +228,72 @@ export async function markApplied(form: FormData) {
   setApplicationStatus(p.id, Number(form.get("jobId")), "sent", "Applied outside the app");
   revalidatePath("/", "layout");
   if (form.get("redirect")) redirect("/");
+}
+
+// ---------- career tracks ----------
+
+/** Make a new career track from the person's own words, a resume, or both. */
+export async function createTrack(_: ActionState, form: FormData): Promise<ActionState> {
+  if (!hasApiKey()) return { ok: false, message: "Add ANTHROPIC_API_KEY to your .env file first (see README)." };
+  const about = String(form.get("about") ?? "").trim();
+  const file = form.get("resume");
+  let resume: ResumeFile | null = null;
+  if (file instanceof File && file.size > 0) {
+    if (file.size > 10 * 1024 * 1024) return { ok: false, message: "That file is over 10 MB." };
+    resume = { name: file.name, type: file.type, bytes: Buffer.from(await file.arrayBuffer()) };
+  }
+  if (!resume && about.length < 20) {
+    return { ok: false, message: "Tell me a bit more about yourself and what you want, or add a resume." };
+  }
+  try {
+    const data = await buildProfile({ resume, about });
+    // No resume? Write one from what they told us, so Quick apply has something to attach.
+    if (!resume && (data.experience.length || data.skills.length)) {
+      resume = await resumePdf(data).catch(() => null);
+    }
+    createProfile(data, resume ?? undefined);
+  } catch (e) {
+    return { ok: false, message: `Couldn't build your profile: ${(e as Error).message}` };
+  }
+  startDiscovery("resume", { replan: true });
+  revalidatePath("/", "layout");
+  redirect("/");
+}
+
+export async function switchTrack(form: FormData) {
+  const id = Number(form.get("id"));
+  if (listProfiles().some((p) => p.id === id)) setActiveProfile(id);
+  revalidatePath("/", "layout");
+  redirect(String(form.get("back") ?? "/"));
+}
+
+export async function removeTrack(form: FormData) {
+  const id = Number(form.get("id"));
+  if (form.get("confirm") !== "yes") return;
+  deleteProfile(id);
+  revalidatePath("/", "layout");
+  redirect("/");
+}
+
+/** Write (or rewrite) the track's resume as a PDF from its profile. */
+export async function makeResume(prev: ActionState): Promise<ActionState> {
+  void prev;
+  const p = getProfile();
+  if (!p) return { ok: false, message: "Make a profile first." };
+  try {
+    const file = await resumePdf(p.data);
+    saveProfile(p.data, file);
+  } catch (e) {
+    return { ok: false, message: `Couldn't make the PDF: ${(e as Error).message.split("\n")[0]}` };
+  }
+  revalidatePath("/profile");
+  return { ok: true, message: "Resume made from your profile. Download it to check it." };
+}
+
+export async function addCompany(_: ActionState, form: FormData): Promise<ActionState> {
+  const name = String(form.get("company") ?? "").trim();
+  if (name.length < 2) return { ok: false, message: "Type a company name." };
+  addCompanySource(name);
+  revalidatePath("/sources");
+  return { ok: true, message: `Added ${name}. It's checked on the next search.` };
 }

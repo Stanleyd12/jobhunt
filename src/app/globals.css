@@ -1,25 +1,62 @@
 @import "tailwindcss";
 
+/* Studio: warm paper, ink text, one tangerine accent for the main action, deep teal for "good". */
 @theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-serif: var(--font-fraunces), Georgia, serif;
+  --color-paper: #f5f1e8;
+  --color-paper-2: #ece6d8;
+  --color-card: #fbf9f4;
+  --color-line: #ddd5c4;
+  --color-ink: #1c1a17;
+  --color-ink-2: #4a453d;
+  --color-muted: #7a7366;
+  --color-tang: #e4572e;
+  --color-tang-dark: #c4441f;
+  --color-tang-soft: #fbe3d9;
+  --color-teal: #1f6f6b;
+  --color-teal-soft: #d8ebe8;
+  --color-amber-ink: #8a5a12;
+  --color-amber-soft: #f6ead0;
 }
 
 body {
-  @apply bg-stone-50 text-stone-900;
+  @apply bg-paper font-sans text-ink;
+}
+h1,
+h2,
+.serif {
+  font-family: var(--font-serif);
+  font-optical-sizing: auto;
 }
 
 .card {
-  @apply rounded-xl border border-stone-200 bg-white p-5 shadow-sm;
+  @apply rounded-2xl border border-line bg-card p-5;
 }
 .btn {
-  @apply inline-flex items-center justify-center gap-1 rounded-lg bg-stone-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full bg-ink px-4 py-2 text-sm font-medium text-paper transition hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-40;
+}
+.btn-accent {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full bg-tang px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-tang-dark disabled:cursor-not-allowed disabled:opacity-40;
 }
 .btn-ghost {
-  @apply inline-flex items-center justify-center gap-1 rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-sm font-medium text-stone-800 hover:bg-stone-100 disabled:opacity-50;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full border border-line bg-transparent px-4 py-2 text-sm font-medium text-ink transition hover:border-ink-2 hover:bg-paper-2 disabled:opacity-40;
+}
+.link {
+  @apply text-sm font-medium text-ink-2 underline decoration-line underline-offset-4 hover:decoration-ink;
 }
 .input {
-  @apply w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-stone-500 focus:ring-2 focus:ring-stone-200;
+  @apply w-full rounded-xl border border-line bg-white/70 px-3.5 py-2.5 text-sm outline-none transition placeholder:text-muted focus:border-ink-2 focus:bg-white;
 }
 .label {
-  @apply mb-1 block text-xs font-semibold uppercase tracking-wide text-stone-500;
+  @apply mb-1.5 block text-xs font-semibold tracking-wide text-muted uppercase;
+}
+.eyebrow {
+  @apply text-xs font-semibold tracking-[0.14em] text-muted uppercase;
+}
+.chip {
+  @apply inline-flex items-center rounded-full border border-line bg-paper px-2.5 py-1 text-xs text-ink-2;
+}
+.chip-good {
+  @apply inline-flex items-center rounded-full border border-teal/30 bg-teal-soft px-2.5 py-1 text-xs text-teal;
 }

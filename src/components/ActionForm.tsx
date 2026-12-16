@@ -28,7 +28,7 @@ export function ActionForm({
           {pending ? (pendingLabel ?? "Working…") : submitLabel}
         </button>
         {state && (
-          <p className={`text-sm ${state.ok ? "text-emerald-700" : "text-red-700"}`} role="status">
+          <p className={`text-sm ${state.ok ? "text-teal" : "text-tang-dark"}`} role="status">
             {state.message}
           </p>
         )}
