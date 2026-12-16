@@ -3,6 +3,7 @@ import { z } from "zod";
 import { structured } from "../claude";
 import type { Profile } from "../profile";
 import type { FormField } from "./form";
+import { recallAnswers, type SavedAnswer } from "./memory";
 
 export const DraftSchema = z.object({
   answers: z.array(
@@ -10,7 +11,7 @@ export const DraftSchema = z.object({
       index: z.number().describe("The field's index from the list"),
       value: z.string().describe("The answer. For a select, radio or combobox: exactly one of the options. Empty to leave blank"),
       values: z.array(z.string()).describe("Checkbox groups only: the options to tick. Otherwise empty"),
-      source: z.enum(["profile", "written", "default", "ask_user"]),
+      source: z.enum(["profile", "saved", "written", "default", "ask_user"]),
       note: z.string().describe("Short reason, shown to the user. Empty if obvious"),
     }),
   ),
@@ -20,7 +21,9 @@ export interface DraftAnswer {
   field: FormField;
   value: string;
   values: string[];
-  source: "profile" | "written" | "default" | "ask_user" | "resume" | "user";
+  source: "profile" | "saved" | "written" | "default" | "ask_user" | "resume" | "user";
+  /** When it came from a saved answer: that answer's key. */
+  savedKey?: string;
   note: string;
 }
 
@@ -37,10 +40,17 @@ Rules:
 - Questions you can't answer from the profile (work authorization or sponsorship when not stated, salary expectations,
   start date, relocation, legal attestations, references): leave value empty and use source "ask_user", unless the
   profile clearly answers it. Salary: use the profile's minimum salary when it is set.
+- The applicant's saved answers are things they typed on earlier applications. When a question asks the same thing
+  in other words, reuse that answer (adapted to this form's options): source "saved".
 - For select, radio and combobox fields, value must be copied exactly from the options.
 - Return one answer per field index you were given.`;
 
-export function draftPrompt(profile: Profile, job: { company: string; title: string; description: string | null }, fields: FormField[]) {
+export function draftPrompt(
+  profile: Profile,
+  job: { company: string; title: string; description: string | null },
+  fields: FormField[],
+  saved: SavedAnswer[] = [],
+) {
   const list = fields.map((f, i) => ({
     index: i,
     label: f.label,
@@ -60,7 +70,7 @@ Title: ${job.title}
 ${(job.description ?? "").slice(0, 15000)}
 </job>
 
-<form_fields>
+${saved.length ? `<saved_answers>\n${JSON.stringify(saved.slice(0, 60).map((a) => ({ question: a.label, answer: a.values.length ? a.values : a.value })), null, 2)}\n</saved_answers>\n\n` : ""}<form_fields>
 ${JSON.stringify(list, null, 2)}
 </form_fields>`;
 }
@@ -71,13 +81,16 @@ export async function draftAnswers(
   profile: Profile,
   job: { company: string; title: string; description: string | null },
   fields: FormField[],
+  saved: SavedAnswer[] = [],
 ): Promise<DraftAnswer[]> {
+  // Same question as one the applicant already answered: reuse their answer without asking Claude.
+  const recalled = recallAnswers(fields, saved);
   // Files are handled by the app, not Claude: the resume is attached, other uploads are left to the user.
-  const askable = fields.map((f, i) => ({ f, i })).filter(({ f }) => f.type !== "file");
+  const askable = fields.map((f, i) => ({ f, i })).filter(({ f, i }) => f.type !== "file" && !recalled.has(i));
   const result = askable.length
     ? await structured(DraftSchema, {
         system: SYSTEM,
-        content: draftPrompt(profile, job, askable.map(({ f }) => f)),
+        content: draftPrompt(profile, job, askable.map(({ f }) => f), saved),
         effort: "medium",
       })
     : { answers: [] };
@@ -89,6 +102,8 @@ export async function draftAnswers(
         ? { field, value: "", values: [], source: "resume" as const, note: "Your uploaded resume" }
         : { field, value: "", values: [], source: field.required ? ("ask_user" as const) : ("default" as const), note: "Upload it yourself if you want to include one" };
     }
+    const r = recalled.get(i);
+    if (r) return { field, value: r.value, values: r.values, source: "saved" as const, note: "", savedKey: r.key };
     const k = askable.findIndex((a) => a.i === i);
     const a = byIndex.get(k);
     if (!a) return { field, value: "", values: [], source: "ask_user" as const, note: "No draft" };

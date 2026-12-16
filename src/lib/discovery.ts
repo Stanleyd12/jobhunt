@@ -16,8 +16,16 @@ const MAX_POSTINGS_PER_RUN = Number(process.env.JOBHUNT_MAX_PER_RUN ?? 40);
 const MAX_BOARD_JOBS_PER_RUN = Number(process.env.JOBHUNT_MAX_BOARD_JOBS ?? 60);
 const DAILY_HOURS = 20;
 
+export type RunPhase = "planning" | "boards" | "scoring" | "linkedin" | "checking" | "done";
+
 export interface RunProgress {
   step: string;
+  /** Which stage the run is in, and how far through that stage. */
+  phase?: RunPhase;
+  phaseDone?: number;
+  phaseTotal?: number;
+  /** Newest first: short lines about what just happened. */
+  log?: string[];
   companiesDone?: number;
   companiesTotal?: number;
   /** Jobs found directly on company boards (all can use Quick apply). */
@@ -147,6 +155,20 @@ export function maybeStartDailyRun() {
 async function discover(runId: number, profileId: number, replan: boolean) {
   const db = getDb();
   const p = emptyProgress();
+  const phase = (ph: RunPhase, total = 0) => {
+    p.phase = ph;
+    p.phaseDone = 0;
+    p.phaseTotal = total;
+  };
+  const note = (line: string) => {
+    p.log = [line, ...(p.log ?? [])].slice(0, 8);
+  };
+  const scoreLine = (jobId: number, title: string, company: string) => {
+    const m = db.prepare("SELECT score FROM matches WHERE job_id = ? AND profile_id = ?").get(jobId, profileId) as { score: number } | undefined;
+    if (!m) return;
+    const word = m.score >= 75 ? "Strong match" : m.score >= 55 ? "Good match" : "Not a fit";
+    note(`${word}: ${title} at ${company}`);
+  };
   const save = (status: RunRow["status"] = "running") =>
     db
       .prepare(`UPDATE runs SET progress = ?, status = ?, finished_at = CASE WHEN ? != 'running' THEN datetime('now') END WHERE id = ?`)
@@ -158,9 +180,11 @@ async function discover(runId: number, profileId: number, replan: boolean) {
 
     const mine = () => listSources(profileId).filter((s) => s.enabled);
     if (replan || !mine().some((s) => s.auto)) {
-      p.step = "Planning where to look, from your profile";
+      phase("planning");
+      p.step = "Picking companies and searches that fit your profile";
       save();
-      await regenerateAutoSearches(profileId);
+      const n = await regenerateAutoSearches(profileId);
+      note(`Planned ${n} places to look`);
     }
     const companies = mine().filter((s) => s.kind === "company");
     const searches = mine().filter((s) => s.kind === "linkedin_search");
@@ -170,8 +194,9 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     // A. Company career boards first: open APIs, no throttling, and every job works with Quick apply.
     const known = knownApplyUrls(profileId);
     const boardJobs: AtsJob[] = [];
+    phase("boards", companies.length);
     for (const c of companies) {
-      p.step = `Checking ${c.config.name ?? c.label}'s job board`;
+      p.step = `Looking at ${c.config.name ?? c.label}'s job board`;
       save();
       try {
         const found = await findCompanyBoard({
@@ -183,21 +208,30 @@ async function discover(runId: number, profileId: number, replan: boolean) {
           p.listingsSeen += found.jobs.length;
           const fresh = found.jobs.filter((j) => !known.has(j.applyUrl));
           // Large boards (hundreds of jobs) are screened in chunks so each pass stays quick.
+          const before = boardJobs.length;
           for (let i = 0; i < fresh.length; i += 250) boardJobs.push(...(await screenCards(profile.data, fresh.slice(i, i + 250))));
+          const kept = boardJobs.length - before;
+          note(`${c.config.name ?? c.label}: ${found.jobs.length} open jobs, ${kept} worth a look`);
+        } else {
+          note(`${c.config.name ?? c.label}: no public job board`);
         }
         markSourceRun(c.id);
       } catch (e) {
         p.errors.push(`${c.label}: ${(e as Error).message}`);
       }
       p.companiesDone = (p.companiesDone ?? 0) + 1;
+      p.phaseDone = p.companiesDone;
       save();
     }
     const toScore = boardJobs.slice(0, MAX_BOARD_JOBS_PER_RUN);
+    phase("scoring", toScore.length);
     for (const [i, j] of toScore.entries()) {
-      p.step = `Scoring ${j.title} at ${j.company} (${i + 1} of ${toScore.length})`;
+      p.step = `Reading ${j.title} at ${j.company}`;
       save();
       const r = emptyReport();
-      await ingestBoardJob(j, r);
+      const id = await ingestBoardJob(j, r);
+      p.phaseDone = i + 1;
+      scoreLine(id, j.title, j.company);
       p.fromBoards = (p.fromBoards ?? 0) + r.resolved;
       p.onCompanySites += r.resolved;
       p.scored += r.scored;
@@ -207,8 +241,9 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     const boardSeen = p.listingsSeen;
     // 1. Collect search results from every search (a few pages each).
     const cards = new Map<string, Awaited<ReturnType<typeof runSearch>>[number]>();
+    phase("linkedin", searches.length);
     for (const s of searches) {
-      p.step = `Searching LinkedIn: ${s.label}`;
+      p.step = `Searching LinkedIn for ${s.label}`;
       save();
       try {
         for (const c of await runSearch({ ...s.config, maxPages: Math.min(s.config.maxPages ?? 2, 2) })) cards.set(c.jobId, c);
@@ -217,12 +252,15 @@ async function discover(runId: number, profileId: number, replan: boolean) {
         if (e instanceof ThrottledError) {
           p.throttled = true;
           p.searchesDone++;
+          note("LinkedIn asked us to slow down, so we stopped searching there");
           break;
         }
         p.errors.push(`${s.label}: ${(e as Error).message}`);
       }
       p.searchesDone++;
+      p.phaseDone = p.searchesDone;
       p.listingsSeen = boardSeen + cards.size;
+      note(`LinkedIn: ${cards.size} listings so far`);
       save();
     }
 
@@ -240,12 +278,17 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     // 3. Open each, find it on the company's site, score it.
     const toOpen = worth.slice(0, MAX_POSTINGS_PER_RUN);
     const cache: BoardCache = new Map();
+    phase("checking", toOpen.length);
     for (const c of toOpen) {
       if (p.throttled) break;
-      p.step = `Checking ${c.title} at ${c.company} (${p.opened + 1} of ${toOpen.length})`;
+      p.step = `Finding ${c.title} at ${c.company} on their own site`;
       save();
       const r = await ingestLinkedInIds([c.jobId], [c], cache);
       p.opened++;
+      p.phaseDone = p.opened;
+      const row = db.prepare("SELECT job_id FROM listings WHERE source = 'linkedin' AND source_id = ?").get(c.jobId) as { job_id: number | null } | undefined;
+      if (row?.job_id) scoreLine(row.job_id, c.title, c.company);
+      else if (r.notFound) note(`Skipped ${c.title} at ${c.company}: LinkedIn Easy Apply only`);
       p.onCompanySites += r.resolved;
       p.viaLinkedIn += r.viaLinkedIn;
       p.easyApplyOnly += r.notFound;
@@ -253,6 +296,7 @@ async function discover(runId: number, profileId: number, replan: boolean) {
       if (r.throttled) p.throttled = true;
       p.errors.push(...r.errors.filter((e) => !e.startsWith("LinkedIn asked us")));
     }
+    phase("done");
     p.step = p.throttled ? "Paused: LinkedIn asked us to slow down. The rest are picked up next run." : "Done";
     save("done");
   } catch (e) {

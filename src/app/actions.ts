@@ -16,6 +16,7 @@ import {
   type ResumeFile,
 } from "@/lib/profile";
 import { resumePdf } from "@/lib/resume";
+import { deleteSavedAnswer, updateSavedAnswer } from "@/lib/apply/memory";
 import { addCompanySource, addLinkedInSearch, deleteSource, dismissJob, listSources, markSourceRun, setApplicationStatus, STATUSES, type AppStatus } from "@/lib/store";
 import { ingestCompanyUrl, ingestLinkedInIds, rescoreAll, runLinkedInSearch, type RunReport } from "@/lib/pipeline";
 import { linkedInJobIdFromUrl, parseAlertEmail } from "@/lib/sources/linkedin";
@@ -296,4 +297,13 @@ export async function addCompany(_: ActionState, form: FormData): Promise<Action
   addCompanySource(name);
   revalidatePath("/sources");
   return { ok: true, message: `Added ${name}. It's checked on the next search.` };
+}
+
+// ---------- saved answers ----------
+
+export async function editSavedAnswer(form: FormData) {
+  const key = String(form.get("key") ?? "");
+  if (form.get("delete")) deleteSavedAnswer(key);
+  else updateSavedAnswer(key, String(form.get("value") ?? ""));
+  revalidatePath("/profile");
 }

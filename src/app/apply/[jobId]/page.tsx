@@ -14,11 +14,12 @@ export const dynamic = "force-dynamic";
 
 const SOURCE_NOTE: Record<DraftAnswer["source"], { text: string; tone: string }> = {
   profile: { text: "From your profile", tone: "text-muted" },
+  saved: { text: "Your saved answer", tone: "text-teal" },
   written: { text: "Written for this job", tone: "text-teal" },
   default: { text: "Default", tone: "text-muted" },
   ask_user: { text: "Needs your answer", tone: "text-tang-dark font-semibold" },
   resume: { text: "Attached", tone: "text-muted" },
-  user: { text: "Your answer", tone: "text-teal" },
+  user: { text: "Your answer · saved for next time", tone: "text-teal" },
 };
 
 function FieldInput({ a, i }: { a: DraftAnswer; i: number }) {
@@ -174,9 +175,7 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
       ? `This application is already ${app.status}.`
       : d.needsAccount
         ? "This site needs an account, so apply there yourself."
-        : missing.length
-          ? `Answer the ${missing.length} required question${missing.length === 1 ? "" : "s"} marked below.`
-          : pacing;
+        : pacing;
 
   return (
     <div className="mx-auto max-w-3xl space-y-8">
@@ -201,11 +200,20 @@ export default async function ApplyPage({ params, searchParams }: PageProps<"/ap
           and then mark it sent below.
         </div>
       ) : (
-        <PreviewForm jobId={jobId} sendDisabledReason={sendDisabledReason}>
+        <PreviewForm jobId={jobId} sendDisabledReason={sendDisabledReason} missingCount={missing.length}>
           {d.answers.map((a, i) => {
             const note = SOURCE_NOTE[a.source];
             return (
-              <div key={i} className={`card ${a.source === "ask_user" ? "border-tang/60 bg-tang-soft/30" : ""}`}>
+              <div
+                key={i}
+                className={`card ${
+                  a.field.required && missing.includes(a.field.label)
+                    ? "border-tang bg-tang-soft/40"
+                    : a.source === "ask_user"
+                      ? "border-tang/60 bg-tang-soft/30"
+                      : ""
+                }`}
+              >
                 <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
                   <label className="text-sm font-medium">
                     {a.field.label || "(unlabelled field)"}

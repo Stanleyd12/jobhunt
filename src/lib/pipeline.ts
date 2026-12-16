@@ -251,7 +251,7 @@ export async function ingestCompanyUrl(url: string, fallback?: { title?: string;
 }
 
 /** A job found directly on a company's board: store it, fill in its description if needed, score it. */
-export async function ingestBoardJob(job: AtsJob, report: RunReport) {
+export async function ingestBoardJob(job: AtsJob, report: RunReport): Promise<number> {
   let full = job;
   if (!full.description && full.board && full.jobId) {
     const detail = await fetchAtsJob(full.ats, full.board, full.jobId).catch(() => null);
@@ -261,6 +261,7 @@ export async function ingestBoardJob(job: AtsJob, report: RunReport) {
   report.new++;
   report.resolved++;
   await scoreIfNeeded(id, report);
+  return id;
 }
 
 /** Jobs already stored with a match for this track, by apply URL, so board runs skip them. */

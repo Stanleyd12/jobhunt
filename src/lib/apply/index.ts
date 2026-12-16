@@ -4,6 +4,7 @@ import { getProfile, getResumeFile } from "../profile";
 import { setApplicationStatus } from "../store";
 import { launchBrowser, newContext } from "./browser";
 import { draftAnswers, type DraftAnswer } from "./draft";
+import { listSavedAnswers, markUsed, saveAnswer } from "./memory";
 import { formUrl, readForm } from "./form";
 import { sendApplication, type SendOutcome } from "./submit";
 
@@ -82,7 +83,8 @@ export async function prepareApplication(jobId: number): Promise<Draft> {
     preparedAt: new Date().toISOString(),
   };
   if (!snap.needsAccount && snap.fields.length > 0) {
-    draft.answers = await draftAnswers(profile.data, job, snap.fields);
+    draft.answers = await draftAnswers(profile.data, job, snap.fields, listSavedAnswers());
+    markUsed(draft.answers.flatMap((a) => (a.savedKey ? [a.savedKey] : [])));
   } else if (!snap.needsAccount) {
     draft.lastMessage = "Couldn't find an application form on that page. Open it and apply there.";
   }
@@ -103,7 +105,10 @@ export function updateAnswers(jobId: number, edits: Record<number, { value?: str
     const value = e.value ?? a.value;
     const values = e.values ?? a.values;
     const changed = value !== a.value || values.join("|") !== a.values.join("|");
-    return changed ? { ...a, value, values, source: "user" as const, note: "" } : a;
+    if (!changed) return a;
+    // Remember it, so the next form that asks the same question is filled in already.
+    saveAnswer(a.field, value, values);
+    return { ...a, value, values, source: "user" as const, note: "" };
   });
   saveDraft(profile.id, jobId, draft);
 }

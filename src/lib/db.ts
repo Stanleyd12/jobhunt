@@ -153,6 +153,17 @@ const MIGRATIONS: string[] = [
     checked_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   `,
+  `
+  -- Answers the person typed on application forms, reused when a later form asks the same question.
+  CREATE TABLE saved_answers (
+    key TEXT PRIMARY KEY,            -- normalised question text
+    label TEXT NOT NULL,             -- the question as it was asked
+    value TEXT NOT NULL,
+    vals TEXT NOT NULL DEFAULT '[]', -- JSON string[] for checkbox groups
+    uses INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  `,
 ];
 
 function migrate(d: DatabaseSync) {
