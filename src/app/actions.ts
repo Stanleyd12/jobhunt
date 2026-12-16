@@ -298,7 +298,9 @@ export async function makeResume(prev: ActionState): Promise<ActionState> {
 export async function addCompany(_: ActionState, form: FormData): Promise<ActionState> {
   const name = String(form.get("company") ?? "").trim();
   if (name.length < 2) return { ok: false, message: "Type a company name." };
-  addCompanySource(name);
+  const url = String(form.get("careers") ?? "").trim();
+  if (url && !/^https?:\/\/\S+$/.test(url)) return { ok: false, message: "The careers page should be a web address starting with https://" };
+  addCompanySource(name, url || null);
   revalidatePath("/sources");
   return { ok: true, message: `Added ${name}. It's checked on the next search.` };
 }

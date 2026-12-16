@@ -21,6 +21,7 @@ vi.mock("@/lib/claude", () => ({
       return { companies: [
         { name: "Splice", why: "music tech", ats: "unknown", board: "" },
         { name: "Nowhere Studio", why: "art", ats: "unknown", board: "" },
+        { name: "Big Label", why: "music", ats: "unknown", board: "", careers_url: "https://biglabel.wd1.myworkdayjobs.com/Careers" },
       ] };
     }
     if (opts.system.startsWith("You do a quick first pass")) {
@@ -101,6 +102,27 @@ vi.mock("@/lib/sources/jobsites", async (orig) => {
   };
 });
 
+// A big company on Workday: its careers site search returns one job for the person's roles.
+vi.mock("@/lib/sources/careers", async (orig) => {
+  const real = await orig<typeof import("@/lib/sources/careers")>();
+  return {
+    ...real,
+    careersJobs: vi.fn(async (company: string, url: string | null) =>
+      url
+        ? {
+            site: { kind: "workday", url },
+            jobs: [
+              { ats: "workday", board: "biglabel/Careers", jobId: "R9", company, title: "Python Engineer, Streaming", location: "New York, NY",
+                remote: null, salary: null, description: null, applyUrl: "https://biglabel.wd1.myworkdayjobs.com/Careers/job/NY/Python_R9",
+                postedAt: new Date().toISOString() },
+            ],
+          }
+        : null,
+    ),
+    describeCareersJob: vi.fn(async (j: object) => ({ ...j, description: "Python services for music streaming" })),
+  };
+});
+
 describe("discovery from a resume alone", () => {
   beforeAll(async () => {
     const { saveProfile } = await import("@/lib/profile");
@@ -122,9 +144,9 @@ describe("discovery from a resume alone", () => {
     const run = latestRun()!;
     expect(run.status).toBe("done");
     expect(run.progress).toMatchObject({
-      companiesTotal: 2, companiesDone: 2, fromBoards: 1,
+      companiesTotal: 3, companiesDone: 3, fromBoards: 1, fromCareers: 1,
       fromSites: 1,
-      searchesTotal: 2, searchesDone: 2, listingsSeen: 7, opened: 3, onCompanySites: 2, viaLinkedIn: 1, easyApplyOnly: 1, scored: 4, throttled: false,
+      searchesTotal: 2, searchesDone: 2, listingsSeen: 8, opened: 3, onCompanySites: 3, viaLinkedIn: 1, easyApplyOnly: 1, scored: 5, throttled: false,
     });
 
     const { listSources, listFeed } = await import("@/lib/store");
@@ -132,12 +154,13 @@ describe("discovery from a resume alone", () => {
       "Audio Software Engineer",
       "Python Engineer music",
     ]);
-    expect(listSources().filter((s) => s.kind === "company").map((s) => s.label)).toEqual(["Splice", "Nowhere Studio"]);
+    expect(listSources().filter((s) => s.kind === "company").map((s) => s.label)).toEqual(["Splice", "Nowhere Studio", "Big Label"]);
     const feed = listFeed(1, 0);
     expect(feed.map((j) => [j.company, j.ats])).toEqual(
-      expect.arrayContaining([["SoundCo", "lever"], ["MusicBiz", "linkedin"], ["Splice", "greenhouse"], ["Beatworks", "external"]]),
+      expect.arrayContaining([["SoundCo", "lever"], ["MusicBiz", "linkedin"], ["Splice", "greenhouse"], ["Beatworks", "external"], ["Big Label", "workday"]]),
     );
-    expect(feed).toHaveLength(4);
+    expect(feed).toHaveLength(5);
+    expect(feed.find((j) => j.company === "Big Label")?.foundVia).toBe("Big Label's careers site");
     // Each job says where it was found, and all came from the newest search.
     expect(feed.find((j) => j.company === "Beatworks")).toMatchObject({ foundVia: "Remotive", isNew: true, outdated: false });
     expect(feed.find((j) => j.company === "Splice")?.foundVia).toBe("Splice's job board");
@@ -177,7 +200,7 @@ describe("discovery from a resume alone", () => {
     const { startDiscovery, latestRun, isRunning } = await import("@/lib/discovery");
     startDiscovery("manual");
     await vi.waitFor(() => expect(isRunning()).toBe(false), { timeout: 5000 });
-    expect(latestRun()!.progress.rechecked).toBe(4);
+    expect(latestRun()!.progress.rechecked).toBe(5);
     const feed = listFeed(before.id, 0);
     expect(feed.some((j) => j.outdated)).toBe(false);
     // A recheck keeps where the job was first found.
@@ -196,7 +219,7 @@ describe("discovery from a resume alone", () => {
     const { listFeed, listSources } = await import("@/lib/store");
     expect(listFeed(id, 0).map((j) => j.company)).toEqual(expect.arrayContaining(["SoundCo", "Splice"]));
     // The first track keeps its own searches.
-    expect(listSources(first.id).filter((s) => s.auto)).toHaveLength(4);
-    expect(listSources(id).filter((s) => s.auto)).toHaveLength(4);
+    expect(listSources(first.id).filter((s) => s.auto)).toHaveLength(5);
+    expect(listSources(id).filter((s) => s.auto)).toHaveLength(5);
   });
 });

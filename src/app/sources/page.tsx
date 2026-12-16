@@ -89,9 +89,11 @@ export default function SourcesPage() {
 
       <section className="card space-y-4">
         <div>
-          <h2 className="text-xl font-semibold">Company job boards</h2>
+          <h2 className="text-xl font-semibold">Companies we check directly</h2>
           <p className="mt-1 text-sm text-muted">
-            The best source: straight from each company&apos;s own hiring page, so Quick apply works on every job found here.
+            Picked from what you&apos;re looking for, big names and smaller ones in the industries you want. Each search goes to their own
+            hiring site (Greenhouse, Lever, Workday, Oracle or their own careers page) and looks for your roles, since new jobs show up there
+            first. Change what you&apos;re looking for on the Jobs page and this list is picked again.
           </p>
         </div>
         {companies.length === 0 ? (
@@ -111,6 +113,7 @@ export default function SourcesPage() {
         )}
         <ActionForm action={addCompany} submitLabel="Add company" submitClassName="btn-ghost" className="border-t border-line pt-4">
           <input name="company" className="input" placeholder="A company you'd love to work for, e.g. Splice" />
+          <input name="careers" className="input mt-2" placeholder="Their careers page, if you know it (optional), e.g. https://careers.spotify.com" />
         </ActionForm>
       </section>
 
@@ -127,7 +130,7 @@ export default function SourcesPage() {
                     {s.label}
                     {s.auto && <span className="ml-2 rounded bg-paper-2 px-1.5 py-0.5 text-xs font-normal text-muted">from your profile</span>}
                   </div>
-                  <div className="text-xs text-muted">Last run: {s.lastRunAt ?? "never"} · past 24 hours</div>
+                  <div className="text-xs text-muted">Last run: {s.lastRunAt ?? "never"} · past week</div>
                 </div>
                 <div className="flex items-start gap-2">
                   <ActionForm action={runSources} submitLabel="Run" pendingLabel="Running… (a few minutes)" submitClassName="btn-ghost py-1">

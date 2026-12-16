@@ -1,7 +1,7 @@
-export type AtsKind = "greenhouse" | "lever" | "ashby" | "workable" | "smartrecruiters" | "workday" | "other" | "linkedin" | "external";
+export type AtsKind = "greenhouse" | "lever" | "ashby" | "workable" | "smartrecruiters" | "workday" | "other" | "linkedin" | "external" | "oracle";
 
 /** Jobs we can't fill in for the person: they apply on the site's own page. */
-export const OFFSITE_ATS: readonly string[] = ["linkedin", "external"];
+export const OFFSITE_ATS: readonly string[] = ["linkedin", "external", "workday", "oracle"];
 export const canQuickApply = (ats: string) => !OFFSITE_ATS.includes(ats);
 
 /** A posting on the company's own careers site or ATS, normalised across vendors. */

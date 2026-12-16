@@ -11,7 +11,7 @@ export interface SourceRow {
   kind: string;
   label: string;
   /** A LinkedIn search, or a company to check ({ name, why, ats, board }). */
-  config: LinkedInSearch & { name?: string; why?: string; ats?: string | null; board?: string | null };
+  config: LinkedInSearch & { name?: string; why?: string; ats?: string | null; board?: string | null; careersUrl?: string | null };
   enabled: boolean;
   auto: boolean;
   lastRunAt: string | null;
@@ -40,10 +40,10 @@ export function addLinkedInSearch(s: LinkedInSearch) {
     .run(label, JSON.stringify(s), activeProfileId());
 }
 
-export function addCompanySource(name: string) {
+export function addCompanySource(name: string, careersUrl: string | null = null) {
   getDb()
     .prepare("INSERT INTO sources (kind, label, config, profile_id) VALUES ('company', ?, ?, ?)")
-    .run(name, JSON.stringify({ name, why: "Added by you", ats: null, board: null }), activeProfileId());
+    .run(name, JSON.stringify({ name, why: "Added by you", ats: null, board: null, careersUrl }), activeProfileId());
 }
 
 export function deleteSource(id: number) {

@@ -7,6 +7,8 @@ import { searchJobSites, SITE_NAMES } from "./sources/jobsites";
 import { listSources, markSourceRun } from "./store";
 import { runSearch } from "./sources/linkedin";
 import { findCompanyBoard, suggestCompanies } from "./sources/companies";
+import { careersJobs, describeCareersJob, rememberedCareers } from "./sources/careers";
+import { detectAts } from "./ats/detect";
 import { ThrottledError } from "./http";
 import type { BoardCache } from "./ats/resolve";
 import type { AtsJob, AtsKind } from "./ats/types";
@@ -24,6 +26,10 @@ const MAX_AGE_DAYS = Number(process.env.JOBHUNT_MAX_AGE_DAYS ?? 30);
 /** Most jobs from other job sites (Remotive, The Muse...) scored in one run. */
 const MAX_SITE_JOBS_PER_RUN = Number(process.env.JOBHUNT_MAX_SITE_JOBS ?? 50);
 /** Most earlier matches rechecked per run after the person changes what they want. */
+/** Most companies' own careers sites read per run (each opens a hidden browser window or calls their search). */
+const MAX_CAREER_SITES_PER_RUN = Number(process.env.JOBHUNT_MAX_CAREER_SITES ?? 20);
+/** Most jobs from companies' own careers sites scored per run. */
+const MAX_CAREER_JOBS_PER_RUN = Number(process.env.JOBHUNT_MAX_CAREER_JOBS ?? 40);
 const MAX_RECHECK_PER_RUN = Number(process.env.JOBHUNT_MAX_RECHECK ?? 60);
 
 export type RunPhase = "email" | "planning" | "rechecking" | "boards" | "scoring" | "sites" | "linkedin" | "checking" | "done";
@@ -40,6 +46,8 @@ export interface RunProgress {
   companiesTotal?: number;
   /** Jobs found directly on company boards (all can use Quick apply). */
   fromBoards?: number;
+  /** Jobs found on companies' own careers sites. */
+  fromCareers?: number;
   /** Jobs found on other job sites. */
   fromSites?: number;
   /** Earlier matches rechecked against new preferences. */
@@ -243,31 +251,54 @@ async function discover(runId: number, profileId: number, replan: boolean) {
     // A. Company career boards first: open APIs, no throttling, and every job works with Quick apply.
     const known = knownApplyUrls(profileId);
     const boardJobs: AtsJob[] = [];
+    const careerJobs: AtsJob[] = [];
+    let careerSites = 0;
+    const roleWords = [...new Set(profile.data.targets.roles.map((r) => r.trim()).filter(Boolean))];
+    const screenInto = async (into: AtsJob[], jobs: AtsJob[]) => {
+      const fresh = jobs.filter((j) => {
+        if (known.has(j.applyUrl)) return false;
+        const age = ageDays(j.postedAt, null);
+        return age == null || age <= MAX_AGE_DAYS;
+      });
+      // Large boards (hundreds of jobs) are screened in chunks so each pass stays quick.
+      const before = into.length;
+      for (let i = 0; i < fresh.length; i += 250) into.push(...(await screenCards(profile.data, fresh.slice(i, i + 250))));
+      return into.length - before;
+    };
     phase("boards", companies.length);
     for (const c of companies) {
       p.step = `Looking at ${c.config.name ?? c.label}'s job board`;
       foundVia(`${c.config.name ?? c.label}'s job board`, runId);
       save();
       try {
-        const found = await findCompanyBoard({
-          name: c.config.name ?? c.label,
-          ats: (c.config.ats as AtsKind | null) ?? null,
-          board: c.config.board ?? null,
-        });
+        const name = c.config.name ?? c.label;
+        let found = await findCompanyBoard({ name, ats: (c.config.ats as AtsKind | null) ?? null, board: c.config.board ?? null });
+        if (!found && careerSites < MAX_CAREER_SITES_PER_RUN && (c.config.careersUrl || rememberedCareers(name))) {
+          // No open job board: read the company's own careers site, searching for the person's roles.
+          careerSites++;
+          p.step = `Searching ${name}'s careers site`;
+          foundVia(`${name}'s careers site`, runId);
+          save();
+          const site = await careersJobs(name, c.config.careersUrl ?? null, roleWords).catch((e) => {
+            note(`${name}: couldn't read their careers site (${(e as Error).message.split("\n")[0].slice(0, 80)})`);
+            return null;
+          });
+          if (site?.board) {
+            // Their careers page sends people to a job board we can read directly.
+            const ref = detectAts(site.board);
+            if (ref.board) found = await findCompanyBoard({ name, ats: ref.ats, board: ref.board });
+          } else if (site) {
+            p.listingsSeen += site.jobs.length;
+            const kept = await screenInto(careerJobs, site.jobs);
+            note(`${name} careers site: ${site.jobs.length} jobs for your roles, ${kept} worth a look`);
+          }
+        }
         if (found) {
           p.listingsSeen += found.jobs.length;
-          const fresh = found.jobs.filter((j) => {
-            if (known.has(j.applyUrl)) return false;
-            const age = ageDays(j.postedAt, null);
-            return age == null || age <= MAX_AGE_DAYS;
-          });
-          // Large boards (hundreds of jobs) are screened in chunks so each pass stays quick.
-          const before = boardJobs.length;
-          for (let i = 0; i < fresh.length; i += 250) boardJobs.push(...(await screenCards(profile.data, fresh.slice(i, i + 250))));
-          const kept = boardJobs.length - before;
-          note(`${c.config.name ?? c.label}: ${found.jobs.length} open jobs, ${kept} worth a look`);
-        } else {
-          note(`${c.config.name ?? c.label}: no public job board`);
+          const kept = await screenInto(boardJobs, found.jobs);
+          note(`${name}: ${found.jobs.length} open jobs, ${kept} worth a look`);
+        } else if (!rememberedCareers(name)) {
+          note(`${name}: no job board we can read`);
         }
         markSourceRun(c.id);
       } catch (e) {
@@ -277,17 +308,25 @@ async function discover(runId: number, profileId: number, replan: boolean) {
       p.phaseDone = p.companiesDone;
       save();
     }
-    const toScore = boardJobs.slice(0, MAX_BOARD_JOBS_PER_RUN);
+    // Newest first within each source, so fresh postings are scored before the cap.
+    const byAge = (a: AtsJob, b: AtsJob) => (ageDays(a.postedAt, null) ?? 99) - (ageDays(b.postedAt, null) ?? 99);
+    const toScore = [
+      ...boardJobs.sort(byAge).slice(0, MAX_BOARD_JOBS_PER_RUN),
+      ...careerJobs.sort(byAge).slice(0, MAX_CAREER_JOBS_PER_RUN),
+    ];
     phase("scoring", toScore.length);
-    for (const [i, j] of toScore.entries()) {
-      p.step = `Reading ${j.title} at ${j.company}`;
-      foundVia(`${j.company}'s job board`, runId);
+    for (const [i, j0] of toScore.entries()) {
+      const fromCareers = j0.ats === "workday" || j0.ats === "oracle" || j0.ats === "external";
+      p.step = `Reading ${j0.title} at ${j0.company}`;
+      foundVia(`${j0.company}'s ${fromCareers ? "careers site" : "job board"}`, runId);
       save();
+      const j = fromCareers ? await describeCareersJob(j0).catch(() => j0) : j0;
       const r = emptyReport();
       const id = await ingestBoardJob(j, r);
+      if (fromCareers) p.fromCareers = (p.fromCareers ?? 0) + 1;
       p.phaseDone = i + 1;
       scoreLine(id, j.title, j.company);
-      p.fromBoards = (p.fromBoards ?? 0) + r.resolved;
+      if (!fromCareers) p.fromBoards = (p.fromBoards ?? 0) + r.resolved;
       p.onCompanySites += r.resolved;
       p.scored += r.scored;
       p.errors.push(...r.errors);

@@ -23,21 +23,27 @@ const CompaniesSchema = z.object({
       why: z.string().describe("A few words on why it fits"),
       ats: z.enum(["greenhouse", "lever", "ashby", "workable", "smartrecruiters", "unknown"]).describe("Its applicant tracking system if you know it"),
       board: z.string().describe("Its board slug on that system if you know it (e.g. 'spotify' in jobs.lever.co/spotify), else ''"),
+      careers_url: z
+        .string()
+        .describe("The address of its careers job search if you know it (e.g. https://jpmc.wd5.myworkdayjobs.com/en-US/External or https://careers.example.com/jobs), else ''"),
     }),
   ),
 });
 
 const COMPANIES_SYSTEM = `You suggest companies for one job seeker to check for openings.
 Pick real companies that hire for their target roles and fit the industries they want, avoiding industries they want to leave.
-Favour companies that hire remotely or in their locations, and mix well-known names with smaller, growing ones.
-Most tech companies post jobs on Greenhouse, Lever, Ashby, Workable or SmartRecruiters; give the system and board slug
-only when you are fairly sure. Return 30 to 40 companies, no duplicates.`;
+Favour companies that hire remotely or in their locations. Include the big, well-known employers in those industries
+(they post on their own careers sites first), plus smaller, growing ones.
+Many tech companies post jobs on Greenhouse, Lever, Ashby, Workable or SmartRecruiters; give the system and board slug
+only when you are fairly sure. Big companies often use Workday, Oracle or their own careers site: give careers_url when you
+know it. Return 35 to 50 companies, no duplicates.`;
 
 export interface CompanyPick {
   name: string;
   why: string;
   ats: AtsKind | null;
   board: string | null;
+  careersUrl: string | null;
 }
 
 export async function suggestCompanies(profile: Profile): Promise<CompanyPick[]> {
@@ -56,8 +62,14 @@ export async function suggestCompanies(profile: Profile): Promise<CompanyPick[]>
   const seen = new Set<string>();
   return companies
     .filter((c) => c.name.trim() && !seen.has(c.name.toLowerCase()) && seen.add(c.name.toLowerCase()))
-    .slice(0, 40)
-    .map((c) => ({ name: c.name.trim(), why: c.why, ats: c.ats === "unknown" ? null : c.ats, board: c.board.trim() || null }));
+    .slice(0, 50)
+    .map((c) => ({
+      name: c.name.trim(),
+      why: c.why,
+      ats: c.ats === "unknown" ? null : c.ats,
+      board: c.board.trim() || null,
+      careersUrl: /^https?:\/\//.test((c.careers_url ?? "").trim()) ? c.careers_url.trim() : null,
+    }));
 }
 
 const keyOf = (company: string) => company.toLowerCase().replace(/[^a-z0-9]+/g, "");

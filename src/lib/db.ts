@@ -203,6 +203,16 @@ const MIGRATIONS: string[] = [
     UNIQUE (application_id, message_id)
   );
   `,
+  `
+  -- A company's own careers site (Workday, Oracle or its own page), for companies without an open job board.
+  CREATE TABLE company_careers (
+    key TEXT PRIMARY KEY,
+    company TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- workday | oracle | page
+    url TEXT NOT NULL,
+    checked_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  `,
 ];
 
 function migrate(d: DatabaseSync) {
